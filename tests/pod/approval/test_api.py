@@ -1,0 +1,248 @@
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from sqlalchemy.dialects import postgresql
+
+from pod.approval.api import (
+    _approval_request_statement,
+    app,
+    get_db_session,
+    get_settings,
+    get_telegram_client,
+)
+
+
+class FakeSettings:
+    internal_api_token = "test-token"
+    telegram_bot_token = "telegram-token"
+
+
+class FakeTelegramClient:
+    def __init__(self):
+        self.prompts: list[dict] = []
+
+    async def send_approval_prompt(
+        self, chat_id: int, concept_id: str, design_preview_url: str
+    ) -> dict:
+        self.prompts.append(
+            {
+                "chat_id": chat_id,
+                "concept_id": concept_id,
+                "design_preview_url": design_preview_url,
+            }
+        )
+        return {"ok": True, "result": {"message_id": 42}}
+
+
+class FakeDbSession:
+    def __init__(self):
+        self.statements = []
+        self.commits = 0
+        self.execute_result = None
+
+    async def execute(self, statement):
+        self.statements.append(statement)
+        return self.execute_result
+
+    async def commit(self):
+        self.commits += 1
+
+    def params_for(self, index: int) -> dict:
+        return self.statements[index].compile().params
+
+    def sql_for(self, index: int) -> str:
+        return str(self.statements[index].compile())
+
+
+class FakeExecuteResult:
+    def __init__(self, rowcount: int):
+        self.rowcount = rowcount
+
+
+@pytest.fixture
+def fake_telegram():
+    client = FakeTelegramClient()
+    app.dependency_overrides[get_settings] = lambda: FakeSettings()
+    app.dependency_overrides[get_telegram_client] = lambda: client
+    app.dependency_overrides[get_db_session] = lambda: None
+    yield client
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def fake_db():
+    session = FakeDbSession()
+    app.dependency_overrides[get_settings] = lambda: FakeSettings()
+    app.dependency_overrides[get_telegram_client] = lambda: FakeTelegramClient()
+    app.dependency_overrides[get_db_session] = lambda: session
+    yield session
+    app.dependency_overrides.clear()
+
+
+def test_approval_request_statement_is_idempotent_for_retries():
+    statement = _approval_request_statement(
+        approval_id="approval:concept-1",
+        concept_id="concept-1",
+        design_version_id="design-v1",
+    )
+
+    sql = str(statement.compile(dialect=postgresql.dialect()))
+
+    assert "ON CONFLICT (approval_id) DO UPDATE" in sql
+    assert "design_version_id" in sql
+
+
+@pytest.mark.asyncio
+async def test_send_approval_requires_internal_token(fake_telegram):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/send",
+            json={
+                "chat_id": 12345,
+                "concept_id": "concept-1",
+                "design_preview_url": "https://r2.example/preview.png",
+            },
+        )
+
+    assert response.status_code == 401
+    assert fake_telegram.prompts == []
+
+
+@pytest.mark.asyncio
+async def test_send_approval_triggers_telegram_prompt(fake_telegram):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/send",
+            headers={"X-Token": "test-token"},
+            json={
+                "chat_id": 12345,
+                "concept_id": "concept-1",
+                "design_preview_url": "https://r2.example/preview.png",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "approval_id": "approval:concept-1",
+        "concept_id": "concept-1",
+        "status": "approval_requested",
+        "telegram_message_id": 42,
+    }
+    assert fake_telegram.prompts == [
+        {
+            "chat_id": 12345,
+            "concept_id": "concept-1",
+            "design_preview_url": "https://r2.example/preview.png",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_send_approval_persists_approval_request(fake_db):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/send",
+            headers={"X-Token": "test-token"},
+            json={
+                "chat_id": 12345,
+                "concept_id": "concept-1",
+                "design_preview_url": "https://r2.example/preview.png",
+                "design_version_id": "design-v1",
+            },
+        )
+
+    assert response.status_code == 200
+    assert "INSERT INTO approvals" in fake_db.sql_for(0)
+    assert fake_db.params_for(0)["approval_id"] == "approval:concept-1"
+    assert fake_db.params_for(0)["concept_id"] == "concept-1"
+    assert fake_db.params_for(0)["design_version_id"] == "design-v1"
+    assert fake_db.params_for(0)["decision"] is None
+    assert fake_db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_callback_records_decision_from_button_data(fake_telegram):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/callback",
+            headers={"X-Token": "test-token"},
+            json={
+                "callback_query_id": "cb-1",
+                "data": "approve:concept-1",
+                "decided_by": "daisy",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "approval_id": "approval:concept-1",
+        "concept_id": "concept-1",
+        "decision": "approve",
+        "current_state": "approved",
+        "decided_by": "daisy",
+    }
+
+
+@pytest.mark.asyncio
+async def test_callback_persists_decision(fake_db):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/callback",
+            headers={"X-Token": "test-token"},
+            json={
+                "callback_query_id": "cb-1",
+                "data": "reject:concept-1",
+                "decided_by": "daisy",
+            },
+        )
+
+    assert response.status_code == 200
+    assert "UPDATE approvals" in fake_db.sql_for(0)
+    assert fake_db.params_for(0)["approval_id_1"] == "approval:concept-1"
+    assert fake_db.params_for(0)["decision"] == "reject"
+    assert fake_db.params_for(0)["decided_by"] == "daisy"
+    assert fake_db.params_for(0)["decided_at"] is not None
+    assert fake_db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_callback_returns_404_when_approval_is_missing(fake_db):
+    fake_db.execute_result = FakeExecuteResult(rowcount=0)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/callback",
+            headers={"X-Token": "test-token"},
+            json={
+                "callback_query_id": "cb-1",
+                "data": "approve:missing-concept",
+                "decided_by": "daisy",
+            },
+        )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "approval not found"}
+    assert fake_db.commits == 0
+
+
+@pytest.mark.asyncio
+async def test_health_returns_ok(fake_telegram):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}

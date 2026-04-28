@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     aws_region: str = "us-east-1"
     aws_access_key_id: str = ""
     aws_secret_access_key: str = ""
+    sqs_queue_url: str = ""
 
     r2_bucket: str = "pod-assets"
     r2_endpoint_url: str = ""
@@ -32,4 +33,5 @@ class Settings(BaseSettings):
     r2_secret_access_key: str = ""
 
     internal_api_token: str = "changeme"
+    approval_api_url: str = "http://localhost:8000"
     litellm_config_path: str = "config/litellm.yaml"

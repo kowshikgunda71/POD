@@ -1,0 +1,167 @@
+from collections.abc import AsyncIterator
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from pod.adapters.telegram import TelegramClient
+from pod.config import Settings
+from pod.db import approvals, make_engine, make_session_factory
+
+app = FastAPI(title="POD Approval Surface")
+
+
+class ApprovalSendRequest(BaseModel):
+    chat_id: int
+    concept_id: str = Field(min_length=1)
+    design_preview_url: str = Field(min_length=1)
+    design_version_id: str | None = None
+
+
+class ApprovalCallbackRequest(BaseModel):
+    callback_query_id: str = Field(min_length=1)
+    data: str = Field(min_length=1)
+    decided_by: str = Field(min_length=1)
+
+
+def get_settings() -> Settings:
+    return Settings()
+
+
+def get_telegram_client(settings: Settings = Depends(get_settings)) -> TelegramClient:
+    return TelegramClient(bot_token=settings.telegram_bot_token)
+
+
+async def get_db_session(
+    settings: Settings = Depends(get_settings),
+) -> AsyncIterator[Any]:
+    engine = make_engine(settings.database_url)
+    session_factory = make_session_factory(engine)
+    async with session_factory() as session:
+        yield session
+    await engine.dispose()
+
+
+def _require_internal_token(
+    x_token: str | None = Header(default=None, alias="X-Token"),
+    settings: Settings = Depends(get_settings),
+) -> None:
+    if x_token != settings.internal_api_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid internal token",
+        )
+
+
+def _approval_id(concept_id: str) -> str:
+    return f"approval:{concept_id}"
+
+
+def _state_for_decision(decision: str) -> str:
+    return {
+        "approve": "approved",
+        "reject": "rejected",
+        "block": "blocked",
+        "queue": "approval_requested",
+    }[decision]
+
+
+def _approval_request_statement(
+    approval_id: str,
+    concept_id: str,
+    design_version_id: str,
+):
+    statement = pg_insert(approvals).values(
+        approval_id=approval_id,
+        concept_id=concept_id,
+        design_version_id=design_version_id,
+        decision=None,
+        decided_by=None,
+    )
+    return statement.on_conflict_do_update(
+        index_elements=[approvals.c.approval_id],
+        set_={
+            "concept_id": concept_id,
+            "design_version_id": design_version_id,
+            "decision": None,
+            "decided_by": None,
+            "decided_at": None,
+        },
+    )
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/approvals/send", dependencies=[Depends(_require_internal_token)])
+async def send_approval(
+    request: ApprovalSendRequest,
+    telegram: TelegramClient = Depends(get_telegram_client),
+    db_session: Any | None = Depends(get_db_session),
+) -> dict:
+    result = await telegram.send_approval_prompt(
+        chat_id=request.chat_id,
+        concept_id=request.concept_id,
+        design_preview_url=request.design_preview_url,
+    )
+    if db_session is not None:
+        await db_session.execute(
+            _approval_request_statement(
+                approval_id=_approval_id(request.concept_id),
+                concept_id=request.concept_id,
+                design_version_id=request.design_version_id or request.concept_id,
+            )
+        )
+        await db_session.commit()
+
+    message_id = result.get("result", {}).get("message_id")
+    return {
+        "approval_id": _approval_id(request.concept_id),
+        "concept_id": request.concept_id,
+        "status": "approval_requested",
+        "telegram_message_id": message_id,
+    }
+
+
+@app.post("/approvals/callback", dependencies=[Depends(_require_internal_token)])
+async def handle_callback(
+    request: ApprovalCallbackRequest,
+    db_session: Any | None = Depends(get_db_session),
+) -> dict[str, str]:
+    try:
+        decision, concept_id = request.data.split(":", 1)
+        current_state = _state_for_decision(decision)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="callback data must be one of approve|reject|block|queue:<concept_id>",
+        ) from exc
+
+    if db_session is not None:
+        result = await db_session.execute(
+            approvals.update()
+            .where(approvals.c.approval_id == _approval_id(concept_id))
+            .values(
+                decision=decision,
+                decided_by=request.decided_by,
+                decided_at=datetime.now(timezone.utc),
+            )
+        )
+        if getattr(result, "rowcount", None) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="approval not found",
+            )
+        await db_session.commit()
+
+    return {
+        "approval_id": _approval_id(concept_id),
+        "concept_id": concept_id,
+        "decision": decision,
+        "current_state": current_state,
+        "decided_by": request.decided_by,
+    }
