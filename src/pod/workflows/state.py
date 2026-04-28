@@ -1,0 +1,32 @@
+from typing import TypedDict, Literal, Any
+
+ListingStateValue = Literal[
+    "concept_ingested",
+    "research_complete",
+    "design_spec_ready",
+    "design_rendered",
+    "seo_complete",
+    "policy_checked",
+    "approval_requested",
+    "approved",
+    "published",
+    "rejected",
+    "blocked",
+    "dead_letter",
+]
+
+
+class ListingState(TypedDict, total=False):
+    concept_id: str
+    store_id: str
+    correlation_id: str
+    current_state: ListingStateValue
+    concept_data: dict[str, Any]
+    design_spec: dict[str, Any]
+    rendered_asset_url: str
+    seo_data: dict[str, Any]
+    policy_decision: dict[str, Any]
+    approval_id: str
+    listing_id: str
+    evidence_bundle_id: str
+    error: str | None

@@ -1,0 +1,46 @@
+# config/litellm.yaml
+# Bridge ↔ local seam. The ONLY 2 lines that change when M5 Ultra arrives.
+
+model_list:
+  # === Hermes primary (the only lines that change between modes) ===
+  - model_name: hermes-primary
+    litellm_params:
+      # MODE A: bridge (active now — no hardware needed)
+      model: deepinfra/Qwen/Qwen3.5-35B-A3B
+      api_base: https://api.deepinfra.com/v1
+      api_key: os.environ/DEEPINFRA_API_KEY
+      # MODE B: local (uncomment + comment above when M5 Ultra arrives ~WWDC June 2026)
+      # model: ollama/qwen3.6:35b-a3b
+      # api_base: http://mac-studio.local:11434/v1
+      timeout: 30
+      max_retries: 2
+
+  # === Hermes fallbacks (unchanged across modes) ===
+  - model_name: hermes-fallback-1
+    litellm_params:
+      model: anthropic/claude-haiku-4-5-20251001
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  # === Always-cloud judge & worker tiers ===
+  - model_name: judge
+    litellm_params:
+      model: anthropic/claude-sonnet-4-6
+      api_key: os.environ/ANTHROPIC_API_KEY
+      cache_control: {type: 'ephemeral'}
+
+  - model_name: judge-escalation
+    litellm_params:
+      model: anthropic/claude-opus-4-7
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  - model_name: worker-default
+    litellm_params:
+      model: anthropic/claude-haiku-4-5-20251001
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+router_settings:
+  fallbacks:
+    - hermes-primary: [hermes-fallback-1]
+  num_retries: 1
+  timeout: 30
+  cooldown_time: 30

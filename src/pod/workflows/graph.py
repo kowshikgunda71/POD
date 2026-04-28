@@ -1,0 +1,37 @@
+from langgraph.graph import StateGraph, END
+from pod.workflows.state import ListingState
+from pod.workflows.nodes import (
+    research_node, design_brief_node, render_node,
+    seo_node, policy_node, approval_node, publish_node,
+    route_after_policy, route_after_approval,
+)
+
+
+def build_graph():
+    g = StateGraph(ListingState)
+
+    g.add_node("research", research_node)
+    g.add_node("design_brief", design_brief_node)
+    g.add_node("render", render_node)
+    g.add_node("seo", seo_node)
+    g.add_node("policy", policy_node)
+    g.add_node("approval", approval_node)
+    g.add_node("publish", publish_node)
+
+    g.set_entry_point("research")
+    g.add_edge("research", "design_brief")
+    g.add_edge("design_brief", "render")
+    g.add_edge("render", "seo")
+    g.add_edge("seo", "policy")
+    g.add_conditional_edges("policy", route_after_policy, {
+        "approval": "approval",
+        "blocked": END,
+    })
+    g.add_conditional_edges("approval", route_after_approval, {
+        "publish": "publish",
+        "rejected": END,
+        "blocked": END,
+    })
+    g.add_edge("publish", END)
+
+    return g.compile()

@@ -1,0 +1,71 @@
+def _fn(name: str, description: str, params: dict) -> dict:
+    return {
+        "type": "function",
+        "function": {"name": name, "description": description, "parameters": params},
+    }
+
+
+_STR = {"type": "string"}
+_ARR_STR = {"type": "array", "items": {"type": "string"}}
+
+
+def _obj(props: dict) -> dict:
+    return {"type": "object", "properties": props, "required": list(props)}
+
+
+_TOOL_REGISTRY: dict[str, list[dict]] = {
+    "research_coordinator": [
+        _fn("obsidian_write", "Write a concept stub to the Obsidian vault",
+            _obj({"title": _STR, "content": _STR, "tags": _ARR_STR})),
+        _fn("concept_score", "Score concept for originality, humor, IP risk, market fit",
+            _obj({"concept_id": _STR, "title": _STR, "description": _STR})),
+        _fn("tag_enrich", "Add enriched tags to an existing concept stub",
+            _obj({"concept_id": _STR, "additional_tags": _ARR_STR})),
+    ],
+    "design_brief_normalizer": [
+        _fn("brand_kit_lookup", "Fetch brand kit rules for the store",
+            _obj({"store_id": _STR})),
+        _fn("template_match", "Match concept to closest Canva template",
+            _obj({"concept_title": _STR, "product_type": _STR})),
+        _fn("spec_validate", "Validate a DesignSpec JSON before sending to renderer",
+            _obj({"spec_json": _STR})),
+    ],
+    "seo_pre_processor": [
+        _fn("etsy_keyword_lookup", "Fetch keyword search volume estimates for Etsy",
+            _obj({"keywords": _ARR_STR})),
+        _fn("competitor_tag_scan", "Scan top competitor listings for tag patterns",
+            _obj({"niche": _STR, "limit": {"type": "integer"}})),
+    ],
+    "queue_triage": [
+        _fn("queue_inspect", "Read current depth and oldest message age for a queue",
+            _obj({"queue_name": _STR})),
+        _fn("dlq_read", "Read items from the dead-letter queue",
+            _obj({"queue_name": _STR, "limit": {"type": "integer"}})),
+        _fn("slack_notify", "Send a Slack notification",
+            _obj({"channel": _STR, "message": _STR})),
+    ],
+    "evidence_bundle": [
+        _fn("r2_fetch_refs", "Fetch reference metadata from Cloudflare R2",
+            _obj({"r2_keys": _ARR_STR})),
+        _fn("approval_lookup", "Look up the approval chain for a concept",
+            _obj({"concept_id": _STR})),
+        _fn("hash_verify", "Verify SHA-256 hash of an asset at a given URL",
+            _obj({"asset_url": _STR, "expected_hash": _STR})),
+    ],
+    "runbook_executor": [
+        _fn("pg_query", "Run a read-only SELECT against Postgres",
+            _obj({"sql": _STR})),
+        _fn("redis_check", "Check a Redis key or list length",
+            _obj({"key": _STR})),
+        _fn("queue_pause", "Pause processing of a named SQS queue",
+            _obj({"queue_name": _STR, "reason": _STR})),
+        _fn("slack_post", "Post a message to a Slack channel",
+            _obj({"channel": _STR, "message": _STR})),
+    ],
+}
+
+
+def get_tools_for_role(role: str) -> list[dict]:
+    if role not in _TOOL_REGISTRY:
+        raise ValueError(f"No tools registered for role: {role}")
+    return _TOOL_REGISTRY[role]
