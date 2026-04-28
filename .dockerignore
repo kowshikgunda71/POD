@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.worktrees
+worktrees
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+*.egg-info
+dist
+.DS_Store
+LawHumorPOD_v3_7_Engineering_Handoff.docx

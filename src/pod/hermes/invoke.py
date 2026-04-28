@@ -3,9 +3,11 @@ import json
 import hashlib
 import structlog
 import litellm
+from typing import Any
 from datetime import datetime, timezone
 from pod.contracts.hermes import HermesInput, HermesOutput
 from pod.contracts.audit import HermesAuditRow
+from pod.hermes.audit import write_audit_row
 from pod.hermes.prompts import get_system_prompt
 from pod.hermes.tools import get_tools_for_role
 from pod.hermes.health import is_primary_healthy
@@ -33,7 +35,7 @@ def _compute_confidence(content: str) -> float:
         return 0.50
 
 
-async def invoke(input: HermesInput) -> HermesOutput:
+async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOutput:
     """Entry point for all Hermes agent calls.
 
     Owns: tool injection, schema validation, confidence scoring, retry logic,
@@ -90,6 +92,30 @@ async def invoke(input: HermesInput) -> HermesOutput:
 
     summary_text = json.dumps(result)[:500]
     summary_hash = hashlib.sha256(summary_text.encode()).hexdigest()
+    tools_offered = [tool["function"]["name"] for tool in tools]
+
+    audit_row = HermesAuditRow(
+        correlation_id=input.correlation_id,
+        role=input.role,
+        store_id=input.store_id,
+        model_used=model_used,
+        tools_offered=tools_offered,
+        tools_called=tool_calls_made,
+        tools_succeeded=tool_calls_made,
+        tools_failed=[],
+        confidence_score=confidence,
+        escalation_recommended=escalation_recommended,
+        escalation_target="judge-escalation" if escalation_recommended else None,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_usd=cost_usd,
+        latency_ms=elapsed_ms,
+        timestamp=datetime.now(timezone.utc),
+        reasoning_summary_hash=summary_hash,
+    )
+
+    if audit_conn is not None:
+        await write_audit_row(audit_row, audit_conn)
 
     log.info("hermes.invoked", role=input.role, model_used=model_used,
              latency_ms=elapsed_ms, tokens=input_tokens + output_tokens,

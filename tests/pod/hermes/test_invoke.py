@@ -57,3 +57,27 @@ async def test_invoke_sets_escalation_when_confidence_low(basic_input):
                 result = await invoke(basic_input)
     # Non-JSON content → confidence=0.5, queue_triage threshold=0.55 → escalation
     assert result.escalation_recommended is True
+
+
+@pytest.mark.asyncio
+async def test_invoke_persists_audit_row_when_connection_is_supplied(basic_input):
+    content = '{"stalled_jobs": [], "recommended_actions": []}'
+    audit_conn = object()
+    audit_writer = AsyncMock()
+
+    with patch("pod.hermes.invoke.litellm.acompletion", new=AsyncMock(return_value=_mock_response(content))):
+        with patch("pod.hermes.invoke.is_primary_healthy", new=AsyncMock(return_value=True)):
+            with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.001):
+                with patch("pod.hermes.invoke.write_audit_row", new=audit_writer):
+                    await invoke(basic_input, audit_conn=audit_conn)
+
+    audit_writer.assert_awaited_once()
+    audit_row, conn = audit_writer.call_args.args
+    assert conn is audit_conn
+    assert audit_row.correlation_id == "corr-test"
+    assert audit_row.role == "queue_triage"
+    assert audit_row.model_used == "deepinfra/Qwen3.5-35B-A3B"
+    assert audit_row.tools_offered
+    assert audit_row.input_tokens == 100
+    assert audit_row.output_tokens == 50
+    assert audit_row.cost_usd == 0.001

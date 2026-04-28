@@ -1,0 +1,47 @@
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, status
+from pydantic import BaseModel, Field
+
+from pod.workflows.graph import build_graph
+
+app = FastAPI(title="POD Workflow Runner")
+
+
+class WorkflowStartRequest(BaseModel):
+    concept_id: str = Field(min_length=1)
+    store_id: str = Field(min_length=1)
+    correlation_id: str | None = None
+    concept_data: dict[str, Any] = {}
+
+
+def get_workflow_graph():
+    return build_graph()
+
+
+@app.post("/workflows/{workflow_name}/start")
+async def start_workflow(
+    workflow_name: str,
+    request: WorkflowStartRequest,
+    graph=Depends(get_workflow_graph),
+) -> dict[str, Any]:
+    if workflow_name != "listing":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="unknown workflow",
+        )
+
+    initial_state = {
+        "concept_id": request.concept_id,
+        "store_id": request.store_id,
+        "correlation_id": request.correlation_id or request.concept_id,
+        "current_state": "concept_ingested",
+        "concept_data": request.concept_data,
+    }
+    result = await graph.ainvoke(initial_state)
+    return {
+        "workflow": workflow_name,
+        "concept_id": result["concept_id"],
+        "current_state": result["current_state"],
+        "approval_id": result.get("approval_id"),
+    }

@@ -1,0 +1,160 @@
+services:
+  app:
+    build:
+      context: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod
+      - REDIS_URL=redis://redis:6379/0
+      - SQS_QUEUE_URL=http://elasticmq:9324/000000000000/concept_ingest.fifo
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=local
+      - AWS_SECRET_ACCESS_KEY=local
+      - DEEPINFRA_API_KEY=docker-local-placeholder
+      - ANTHROPIC_API_KEY=docker-local-placeholder
+      - STORE_ID=docker-local-store
+      - INTERNAL_API_TOKEN=docker-local-token
+      - APPROVAL_API_URL=http://app:8000
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - uv
+        - run
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      elasticmq:
+        condition: service_started
+
+  workflow-runner:
+    build:
+      context: .
+    command:
+      - uv
+      - run
+      - uvicorn
+      - pod.workflows.runner:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod
+      - REDIS_URL=redis://redis:6379/0
+      - SQS_QUEUE_URL=http://elasticmq:9324/000000000000/concept_ingest.fifo
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=local
+      - AWS_SECRET_ACCESS_KEY=local
+      - DEEPINFRA_API_KEY=docker-local-placeholder
+      - ANTHROPIC_API_KEY=docker-local-placeholder
+      - STORE_ID=docker-local-store
+      - INTERNAL_API_TOKEN=docker-local-token
+      - APPROVAL_API_URL=http://app:8000
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test:
+        - CMD
+        - uv
+        - run
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      elasticmq:
+        condition: service_started
+
+  hermes-api:
+    build:
+      context: .
+    command:
+      - uv
+      - run
+      - uvicorn
+      - pod.hermes.api:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod
+      - REDIS_URL=redis://redis:6379/0
+      - SQS_QUEUE_URL=http://elasticmq:9324/000000000000/concept_ingest.fifo
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=local
+      - AWS_SECRET_ACCESS_KEY=local
+      - DEEPINFRA_API_KEY=docker-local-placeholder
+      - ANTHROPIC_API_KEY=docker-local-placeholder
+      - STORE_ID=docker-local-store
+      - INTERNAL_API_TOKEN=docker-local-token
+      - APPROVAL_API_URL=http://app:8000
+    ports:
+      - "8002:8000"
+    healthcheck:
+      test:
+        - CMD
+        - uv
+        - run
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=pod
+      - POSTGRES_PASSWORD=pod
+      - POSTGRES_DB=pod
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pod -d pod"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  elasticmq:
+    image: softwaremill/elasticmq-native:1.6.12
+    ports:
+      - "9324:9324"
+
+volumes:
+  postgres_data:
