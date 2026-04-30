@@ -26,6 +26,7 @@ from pod.hermes.prompts import get_system_prompt
 from pod.hermes.tools import get_tools_for_role
 from pod.hermes.health import is_primary_healthy
 from pod.hermes.executor import execute_tool_calls
+from pod.sidecar.operator_tools import register_operator_tool_impls
 
 log = structlog.get_logger()
 
@@ -77,6 +78,9 @@ def _build_skill_context(skill_refs: list[str]) -> str:
 
 async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOutput:
     start_ms = int(time.time() * 1000)
+    if input.role == "operator_concierge":
+        register_operator_tool_impls()
+
     primary_healthy = await is_primary_healthy()
     model = "hermes-primary" if primary_healthy else "hermes-fallback-1"
 

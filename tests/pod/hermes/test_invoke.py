@@ -24,6 +24,19 @@ def _mock_response(content: str, model: str = "deepinfra/Qwen3.5-35B-A3B"):
     return mock
 
 
+def _mock_tool_call(call_id: str, name: str, arguments: str):
+    tool_call = MagicMock()
+    tool_call.id = call_id
+    tool_call.function.name = name
+    tool_call.function.arguments = arguments
+    tool_call.model_dump.return_value = {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments},
+    }
+    return tool_call
+
+
 @pytest.mark.asyncio
 async def test_invoke_returns_hermes_output(basic_input):
     content = '{"stalled_jobs": [], "retry_candidates": [], "dlq_items": [], "recommended_actions": []}'
@@ -105,3 +118,28 @@ async def test_invoke_returns_auditable_escalation_when_llm_call_fails(basic_inp
     assert audit_row.escalation_recommended is True
     assert audit_row.tools_failed == ["llm_completion"]
     assert audit_row.confidence_score == 0.0
+
+
+@pytest.mark.asyncio
+async def test_operator_concierge_uses_shared_sidecar_tool_handlers():
+    request = HermesInput(
+        role="operator_concierge",
+        task_prompt="Check system health",
+        store_id="store-001",
+        correlation_id="corr-operator",
+    )
+    tool_call = _mock_tool_call("call-1", "system_health", '{"include_latency": true}')
+    first = _mock_response("{}", model="deepinfra/Qwen3.5-35B-A3B")
+    first.choices[0].message.tool_calls = [tool_call]
+    second = _mock_response('{"mode": "ops_copilot", "summary": "healthy"}')
+
+    with patch("pod.hermes.invoke.litellm.acompletion", new=AsyncMock(side_effect=[first, second])):
+        with patch("pod.hermes.invoke.is_primary_healthy", new=AsyncMock(return_value=True)):
+            with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.001):
+                result = await invoke(request)
+
+    assert result.turns_used == 2
+    assert result.tool_calls_succeeded == ["system_health"]
+    assert result.tool_call_results[0]["stub"] is False
+    assert result.tool_call_results[0]["result"]["status"] == "healthy"
+    assert "latency_ms" in result.tool_call_results[0]["result"]
