@@ -3,7 +3,7 @@ from pod.workflows.state import ListingState
 from pod.workflows.nodes import (
     research_node, design_brief_node, render_node,
     seo_node, policy_node, approval_node, publish_node,
-    route_after_policy, route_after_approval,
+    route_after_hermes_node, route_after_policy, route_after_approval,
 )
 
 
@@ -19,10 +19,19 @@ def build_graph():
     g.add_node("publish", publish_node)
 
     g.set_entry_point("research")
-    g.add_edge("research", "design_brief")
-    g.add_edge("design_brief", "render")
+    g.add_conditional_edges("research", route_after_hermes_node, {
+        "continue": "design_brief",
+        "halt": END,
+    })
+    g.add_conditional_edges("design_brief", route_after_hermes_node, {
+        "continue": "render",
+        "halt": END,
+    })
     g.add_edge("render", "seo")
-    g.add_edge("seo", "policy")
+    g.add_conditional_edges("seo", route_after_hermes_node, {
+        "continue": "policy",
+        "halt": END,
+    })
     g.add_conditional_edges("policy", route_after_policy, {
         "approval": "approval",
         "blocked": END,

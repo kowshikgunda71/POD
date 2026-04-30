@@ -16,6 +16,16 @@ def test_evidence_bundle_tools():
     assert "hash_verify" in names
 
 
+def test_operator_concierge_tools_are_read_or_confirmation_oriented():
+    tools = get_tools_for_role("operator_concierge")
+    names = [t["function"]["name"] for t in tools]
+    assert "system_health" in names
+    assert "approval_list" in names
+    assert "approval_lookup" in names
+    assert "incident_note" in names
+    assert "queue_pause" not in names
+
+
 def test_unknown_role_raises():
     with pytest.raises(ValueError):
         get_tools_for_role("unknown_role")

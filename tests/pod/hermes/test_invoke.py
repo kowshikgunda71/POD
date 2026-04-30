@@ -81,3 +81,27 @@ async def test_invoke_persists_audit_row_when_connection_is_supplied(basic_input
     assert audit_row.input_tokens == 100
     assert audit_row.output_tokens == 50
     assert audit_row.cost_usd == 0.001
+
+
+@pytest.mark.asyncio
+async def test_invoke_returns_auditable_escalation_when_llm_call_fails(basic_input):
+    audit_conn = object()
+    audit_writer = AsyncMock()
+
+    with patch("pod.hermes.invoke.litellm.acompletion", new=AsyncMock(side_effect=RuntimeError("provider timeout"))):
+        with patch("pod.hermes.invoke.is_primary_healthy", new=AsyncMock(return_value=True)):
+            with patch("pod.hermes.invoke.write_audit_row", new=audit_writer):
+                result = await invoke(basic_input, audit_conn=audit_conn)
+
+    assert result.escalation_recommended is True
+    assert result.confidence_score == 0.0
+    assert result.result["error_type"] == "llm_call_failed"
+    assert "provider timeout" in result.result["message"]
+    assert result.tool_calls_failed == ["llm_completion"]
+
+    audit_writer.assert_awaited_once()
+    audit_row, conn = audit_writer.call_args.args
+    assert conn is audit_conn
+    assert audit_row.escalation_recommended is True
+    assert audit_row.tools_failed == ["llm_completion"]
+    assert audit_row.confidence_score == 0.0

@@ -1,7 +1,7 @@
 import json
 
 import structlog
-from pod.contracts.hermes import HermesInput
+from pod.contracts.hermes import HermesInput, HermesOutput
 from pod.hermes.invoke import invoke
 from pod.workflows.state import ListingState
 
@@ -10,6 +10,58 @@ log = structlog.get_logger()
 
 def _correlation_id(state: ListingState) -> str:
     return state.get("correlation_id") or state["concept_id"]
+
+
+def _append_hermes_run(state: ListingState, node: str, output: HermesOutput) -> list[dict]:
+    return [
+        *state.get("hermes_runs", []),
+        {
+            "node": node,
+            "role": _NODE_ROLES[node],
+            "confidence_score": output.confidence_score,
+            "escalation_recommended": output.escalation_recommended,
+            "model_used": output.model_used,
+            "tool_calls_succeeded": output.tool_calls_succeeded,
+            "tool_calls_failed": output.tool_calls_failed,
+            "cost_usd": output.cost_usd,
+            "latency_ms": output.latency_ms,
+            "turns_used": output.turns_used,
+        },
+    ]
+
+
+def _next_state_after_hermes(
+    state: ListingState,
+    node: str,
+    output: HermesOutput,
+    payload_key: str,
+    success_state: str,
+) -> ListingState:
+    role = _NODE_ROLES[node]
+    if output.escalation_recommended:
+        message = output.result.get("message") or output.reasoning_summary
+        return {
+            **state,
+            payload_key: output.result,
+            "hermes_runs": _append_hermes_run(state, node, output),
+            "current_state": "dead_letter",
+            "error": f"Hermes {role} escalated: {message}",
+        }
+
+    return {
+        **state,
+        payload_key: output.result,
+        "hermes_runs": _append_hermes_run(state, node, output),
+        "current_state": success_state,
+        "error": None,
+    }
+
+
+_NODE_ROLES = {
+    "research": "research_coordinator",
+    "design_brief": "design_brief_normalizer",
+    "seo": "seo_pre_processor",
+}
 
 
 async def research_node(state: ListingState) -> ListingState:
@@ -27,11 +79,7 @@ async def research_node(state: ListingState) -> ListingState:
             correlation_id=_correlation_id(state),
         )
     )
-    return {
-        **state,
-        "concept_data": output.result,
-        "current_state": "research_complete",
-    }
+    return _next_state_after_hermes(state, "research", output, "concept_data", "research_complete")
 
 
 async def design_brief_node(state: ListingState) -> ListingState:
@@ -49,11 +97,7 @@ async def design_brief_node(state: ListingState) -> ListingState:
             correlation_id=_correlation_id(state),
         )
     )
-    return {
-        **state,
-        "design_spec": output.result,
-        "current_state": "design_spec_ready",
-    }
+    return _next_state_after_hermes(state, "design_brief", output, "design_spec", "design_spec_ready")
 
 
 async def render_node(state: ListingState) -> ListingState:
@@ -77,11 +121,13 @@ async def seo_node(state: ListingState) -> ListingState:
             correlation_id=_correlation_id(state),
         )
     )
-    return {
-        **state,
-        "seo_data": output.result,
-        "current_state": "seo_complete",
-    }
+    return _next_state_after_hermes(state, "seo", output, "seo_data", "seo_complete")
+
+
+def route_after_hermes_node(state: ListingState) -> str:
+    if state.get("current_state") == "dead_letter":
+        return "halt"
+    return "continue"
 
 
 async def policy_node(state: ListingState) -> ListingState:

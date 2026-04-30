@@ -62,6 +62,29 @@ _TOOL_REGISTRY: dict[str, list[dict]] = {
         _fn("slack_post", "Post a message to a Slack channel",
             _obj({"channel": _STR, "message": _STR})),
     ],
+
+    # NousResearch sidecar integration — operator_concierge uses read-only system
+    # endpoints so Hermes Agent can answer ops questions without direct DB access
+    "operator_concierge": [
+        _fn("system_health", "Get health status of all POD services (DB, Redis, Queue, Hermes)",
+            _obj({"include_latency": {"type": "boolean"}})),
+        _fn("queue_stats", "Get current queue depth, processing count, and DLQ size",
+            _obj({"queue_name": _STR})),
+        _fn("approval_list", "List all concepts pending operator approval",
+            _obj({"limit": {"type": "integer"}, "store_id": _STR})),
+        _fn("approval_lookup", "Get full approval context for a concept (spec, SEO, policy, asset URL)",
+            _obj({"concept_id": _STR})),
+        _fn("cost_summary", "Get today and this-week API cost vs budget",
+            _obj({"period": _STR})),
+        _fn("audit_tail", "Read the last N Hermes audit rows for a role or concept",
+            _obj({"limit": {"type": "integer"}, "role": _STR, "concept_id": _STR})),
+        _fn("runbook_list", "List all available runbooks with their trigger conditions",
+            _obj({"filter_tag": _STR})),
+        _fn("concept_list", "List concepts in a given lifecycle state",
+            _obj({"state": _STR, "store_id": _STR, "limit": {"type": "integer"}})),
+        _fn("incident_note", "Write a structured incident note to the Obsidian vault",
+            _obj({"title": _STR, "summary": _STR, "runbook_ref": _STR, "severity": _STR})),
+    ],
 }
 
 

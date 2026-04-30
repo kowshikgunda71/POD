@@ -25,6 +25,7 @@ class ListingState(TypedDict, total=False):
     design_spec: dict[str, Any]
     rendered_asset_url: str
     seo_data: dict[str, Any]
+    hermes_runs: list[dict[str, Any]]
     policy_decision: dict[str, Any]
     approval_id: str
     listing_id: str

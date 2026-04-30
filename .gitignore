@@ -5,3 +5,6 @@ __pycache__/
 *.egg-info/
 dist/
 .pytest_cache/
+graphify-out/
+hermes-agent-config/context.md
+AGENTS.md
