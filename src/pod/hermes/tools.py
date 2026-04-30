@@ -84,6 +84,10 @@ _TOOL_REGISTRY: dict[str, list[dict]] = {
             _obj({"state": _STR, "store_id": _STR, "limit": {"type": "integer"}})),
         _fn("incident_note", "Write a structured incident note to the Obsidian vault",
             _obj({"title": _STR, "summary": _STR, "runbook_ref": _STR, "severity": _STR})),
+        _fn("listing_quality_audit", "Audit listing readiness using approval, SEO, policy, asset, and evidence context",
+            _obj({"concept_id": _STR})),
+        _fn("model_cutover_checklist", "Return bridge-to-local model cutover checks and rollback criteria",
+            _obj({"target_runtime": _STR})),
     ],
 }
 

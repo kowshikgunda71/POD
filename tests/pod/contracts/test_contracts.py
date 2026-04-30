@@ -22,6 +22,26 @@ def test_hermes_input_valid():
     assert inp.context_refs == []
 
 
+def test_hermes_input_accepts_new_pod_skill_refs():
+    inp = HermesInput(
+        role="operator_concierge",
+        task_prompt="Audit this listing and plan model cutover",
+        store_id="store-abc",
+        correlation_id="corr-skills",
+        skill_refs=[
+            "listing_quality_auditor",
+            "model_cutover_planner",
+            "hermes_skills_curator",
+        ],
+    )
+
+    assert inp.skill_refs == [
+        "listing_quality_auditor",
+        "model_cutover_planner",
+        "hermes_skills_curator",
+    ]
+
+
 def test_hermes_input_rejects_empty_prompt():
     with pytest.raises(Exception):
         HermesInput(role="queue_triage", task_prompt="", store_id="s", correlation_id="c")

@@ -94,6 +94,24 @@ OPERATOR_MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["store_id"],
         },
     },
+    {
+        "name": "listing_quality_audit",
+        "description": "Audit listing readiness using approval, SEO, policy, asset, and evidence context",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"concept_id": {"type": "string"}},
+            "required": ["concept_id"],
+        },
+    },
+    {
+        "name": "model_cutover_checklist",
+        "description": "Return bridge-to-local model cutover checks and rollback criteria",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"target_runtime": {"type": "string"}},
+            "required": ["target_runtime"],
+        },
+    },
 ]
 
 
@@ -164,6 +182,34 @@ async def _handle_concept_list(args: dict) -> dict:
     return {"concepts": [], "total": 0, "state": args.get("state"), "store_id": args.get("store_id")}
 
 
+async def _handle_listing_quality_audit(args: dict) -> dict:
+    return {
+        "concept_id": args.get("concept_id"),
+        "readiness": "needs_human_review",
+        "summary": "Stub audit: live approval, SEO, policy, asset, and evidence context are not wired yet.",
+        "blocking_issues": ["asset_preview_url unavailable in stub mode"],
+        "warnings": [],
+        "recommended_edits": [],
+        "requires_human_confirmation": True,
+    }
+
+
+async def _handle_model_cutover_checklist(args: dict) -> dict:
+    return {
+        "target_runtime": args.get("target_runtime"),
+        "cutover_stage": "baseline",
+        "recommended_next_step": "Collect bridge-mode latency, cost, confidence, and JSON-validity baselines.",
+        "checks_to_run": [
+            "Run representative prompts for all Hermes roles",
+            "Validate Pydantic/JSON output contracts",
+            "Keep bridge provider configured as fallback",
+            "Canary queue_triage and operator_concierge before publish-adjacent roles",
+        ],
+        "rollback_required": False,
+        "requires_human_confirmation": True,
+    }
+
+
 OPERATOR_TOOL_HANDLERS: dict[str, ToolHandler] = {
     "system_health": _handle_system_health,
     "queue_stats": _handle_queue_stats,
@@ -173,6 +219,8 @@ OPERATOR_TOOL_HANDLERS: dict[str, ToolHandler] = {
     "audit_tail": _handle_audit_tail,
     "runbook_list": _handle_runbook_list,
     "concept_list": _handle_concept_list,
+    "listing_quality_audit": _handle_listing_quality_audit,
+    "model_cutover_checklist": _handle_model_cutover_checklist,
 }
 
 

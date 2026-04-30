@@ -23,6 +23,8 @@ def test_operator_concierge_tools_are_read_or_confirmation_oriented():
     assert "approval_list" in names
     assert "approval_lookup" in names
     assert "incident_note" in names
+    assert "listing_quality_audit" in names
+    assert "model_cutover_checklist" in names
     assert "queue_pause" not in names
 
 
