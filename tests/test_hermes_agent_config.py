@@ -18,3 +18,5 @@ def test_hermes_mcp_config_uses_documented_allowlisted_shape():
         assert f"- {tool['name']}" in config
 
     assert "- incident_note" not in config
+    assert "- security_self_check" in config
+    assert "- self_healing_plan" in config

@@ -6,7 +6,7 @@ def test_all_roles_have_prompts():
     roles = [
         "research_coordinator", "design_brief_normalizer", "seo_pre_processor",
         "queue_triage", "evidence_bundle", "runbook_executor",
-        "operator_concierge",
+        "operator_concierge", "security_sentinel",
     ]
     for role in roles:
         prompt = get_system_prompt(role)
@@ -24,6 +24,16 @@ def test_operator_concierge_prompt_requires_human_confirmation():
     assert "APPROVAL CONCIERGE" in prompt
     assert "OPS COPILOT" in prompt
     assert "explicitly confirms" in prompt
+
+
+def test_security_sentinel_prompt_is_defensive_and_confirm_gated():
+    prompt = get_system_prompt("security_sentinel")
+
+    assert "Security Sentinel" in prompt
+    assert "defensive" in prompt
+    assert "SAFE SELF-HEALING PLAN" in prompt
+    assert "require Daisy confirmation" in prompt
+    assert "redact secrets" in prompt
 
 
 def test_unknown_role_raises():

@@ -42,6 +42,19 @@ def test_hermes_input_accepts_new_pod_skill_refs():
     ]
 
 
+def test_hermes_input_accepts_security_sentinel_role():
+    inp = HermesInput(
+        role="security_sentinel",
+        task_prompt="Run a sidecar security check and produce a safe healing plan.",
+        store_id="store-abc",
+        correlation_id="corr-security",
+        skill_refs=["security_sentinel"],
+    )
+
+    assert inp.role == "security_sentinel"
+    assert inp.skill_refs == ["security_sentinel"]
+
+
 def test_hermes_input_rejects_empty_prompt():
     with pytest.raises(Exception):
         HermesInput(role="queue_triage", task_prompt="", store_id="s", correlation_id="c")

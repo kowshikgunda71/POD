@@ -77,3 +77,19 @@ async def test_mcp_server_ready_reports_tool_count():
         "service": "pod-operator-mcp",
         "tools": len(OPERATOR_MCP_TOOLS),
     }
+
+
+@pytest.mark.asyncio
+async def test_security_tools_are_available_through_shared_operator_catalog():
+    tool_names = {tool["name"] for tool in OPERATOR_MCP_TOOLS}
+
+    assert "security_self_check" in tool_names
+    assert "self_healing_plan" in tool_names
+
+    check = await call_operator_tool("security_self_check", {"scope": "standard"})
+    plan = await call_operator_tool("self_healing_plan", {"scope": "standard", "include_commands": False})
+
+    assert check["status"] in {"healthy", "warning", "critical"}
+    assert "findings" in check
+    assert "safe_auto_actions" in plan
+    assert "manual_confirmation_required" in plan

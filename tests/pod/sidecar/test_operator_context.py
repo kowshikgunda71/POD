@@ -24,6 +24,8 @@ async def test_build_live_state_uses_read_only_operator_tools():
     assert "approval_list" in tool_names
     assert "cost_summary" in tool_names
     assert "model_cutover_checklist" in tool_names
+    assert "security_self_check" in tool_names
+    assert "self_healing_plan" in tool_names
     assert "incident_note" not in tool_names
     assert all(item["ok"] is True for item in payload["snapshots"])
 

@@ -86,6 +86,22 @@ _TOOL_REGISTRY: dict[str, list[dict]] = {
             _obj({"concept_id": _STR})),
         _fn("model_cutover_checklist", "Return bridge-to-local model cutover checks and rollback criteria",
             _obj({"target_runtime": _STR})),
+        _fn("security_self_check", "Run read-only security checks for POD sidecar and service surfaces",
+            _obj({"scope": _STR})),
+        _fn("self_healing_plan", "Create a safe self-healing plan without applying destructive actions",
+            _obj({"scope": _STR, "include_commands": {"type": "boolean"}})),
+    ],
+    "security_sentinel": [
+        _fn("system_health", "Get health status of all POD services (DB, Redis, Queue, Hermes)",
+            _obj({"include_latency": {"type": "boolean"}})),
+        _fn("audit_tail", "Read the last N Hermes audit rows for a role or concept",
+            _obj({"limit": {"type": "integer"}, "role": _STR, "concept_id": _STR})),
+        _fn("runbook_list", "List all available runbooks with their trigger conditions",
+            _obj({"filter_tag": _STR})),
+        _fn("security_self_check", "Run read-only security checks for POD sidecar and service surfaces",
+            _obj({"scope": _STR})),
+        _fn("self_healing_plan", "Create a safe self-healing plan without applying destructive actions",
+            _obj({"scope": _STR, "include_commands": {"type": "boolean"}})),
     ],
 }
 

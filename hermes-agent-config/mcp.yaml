@@ -30,6 +30,8 @@ mcp_servers:
         - concept_list
         - listing_quality_audit
         - model_cutover_checklist
+        - security_self_check
+        - self_healing_plan
       resources: false
       prompts: false
 

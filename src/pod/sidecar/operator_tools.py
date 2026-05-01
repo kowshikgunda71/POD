@@ -112,6 +112,27 @@ OPERATOR_MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["target_runtime"],
         },
     },
+    {
+        "name": "security_self_check",
+        "description": "Run read-only security checks for POD sidecar, MCP, readiness, and logging surfaces",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"scope": {"type": "string", "default": "standard"}},
+            "required": [],
+        },
+    },
+    {
+        "name": "self_healing_plan",
+        "description": "Create a safe self-healing plan without applying destructive actions",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "default": "standard"},
+                "include_commands": {"type": "boolean", "default": True},
+            },
+            "required": [],
+        },
+    },
 ]
 
 
@@ -210,6 +231,21 @@ async def _handle_model_cutover_checklist(args: dict) -> dict:
     }
 
 
+async def _handle_security_self_check(args: dict) -> dict:
+    from pod.security.self_check import security_self_check
+
+    return await security_self_check(scope=args.get("scope", "standard"))
+
+
+async def _handle_self_healing_plan(args: dict) -> dict:
+    from pod.security.self_check import self_healing_plan
+
+    return await self_healing_plan(
+        scope=args.get("scope", "standard"),
+        include_commands=args.get("include_commands", True),
+    )
+
+
 OPERATOR_TOOL_HANDLERS: dict[str, ToolHandler] = {
     "system_health": _handle_system_health,
     "queue_stats": _handle_queue_stats,
@@ -221,6 +257,8 @@ OPERATOR_TOOL_HANDLERS: dict[str, ToolHandler] = {
     "concept_list": _handle_concept_list,
     "listing_quality_audit": _handle_listing_quality_audit,
     "model_cutover_checklist": _handle_model_cutover_checklist,
+    "security_self_check": _handle_security_self_check,
+    "self_healing_plan": _handle_self_healing_plan,
 }
 
 

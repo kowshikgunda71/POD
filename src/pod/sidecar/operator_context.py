@@ -66,6 +66,8 @@ Use these tools to answer ops questions:
 | `concept_list` | Concepts by lifecycle state |
 | `listing_quality_audit` | Read-only listing readiness check |
 | `model_cutover_checklist` | Bridge-to-local cutover readiness checks |
+| `security_self_check` | Read-only security posture check |
+| `self_healing_plan` | Safe recovery plan; destructive actions stay confirm-gated |
 
 ## Lifecycle States
 
@@ -87,6 +89,7 @@ Terminal failures: rejected | blocked | dead_letter
 | evidence_bundle | 0.80 |
 | runbook_executor | 0.75 |
 | operator_concierge | 0.60 |
+| security_sentinel | 0.85 |
 
 ## Runbook Quick Reference
 
@@ -109,6 +112,7 @@ Load these skills for specific workflows:
 - `concept_researcher` — guidance on concept scoring and research quality
 - `listing_quality_auditor` — final listing readiness review
 - `model_cutover_planner` — bridge-to-local inference migration planning
+- `security_sentinel` — sidecar/MCP security and safe self-healing reviews
 
 ## Hard Constraints
 
@@ -117,6 +121,7 @@ Load these skills for specific workflows:
 3. All mutations go through POD Approval API or Operator API endpoints
 4. Draft incident notes for severity > low; do not write them directly
 5. Budget alert: warn Daisy if cost_summary shows pct_used > 80%
+6. Self-healing may only auto-apply local, reversible, non-destructive repairs
 """
 
 _LIVE_STATE_PLACEHOLDER = """\
@@ -159,6 +164,8 @@ async def build_live_state(store_id: str = _DEFAULT_STORE_ID) -> str:
         ("runbook_list", {}),
         ("concept_list", {"store_id": store_id, "state": "approval_requested", "limit": 10}),
         ("model_cutover_checklist", {"target_runtime": "local-apple-silicon"}),
+        ("security_self_check", {"scope": "standard"}),
+        ("self_healing_plan", {"scope": "standard", "include_commands": False}),
     ]
 
     snapshots = await asyncio.gather(

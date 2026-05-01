@@ -43,6 +43,7 @@ _ESCALATION_THRESHOLDS: dict[str, float] = {
     "evidence_bundle": 0.80,
     "runbook_executor": 0.75,
     "operator_concierge": 0.60,
+    "security_sentinel": 0.85,
 }
 
 # Skills base path — resolved relative to repo root
@@ -134,7 +135,7 @@ async def _completion_with_failover(
 
 async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOutput:
     start_ms = int(time.time() * 1000)
-    if input.role == "operator_concierge":
+    if input.role in {"operator_concierge", "security_sentinel"}:
         register_operator_tool_impls()
 
     primary_healthy = await is_primary_healthy()

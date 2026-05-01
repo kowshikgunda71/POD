@@ -158,3 +158,30 @@ bounded Hermes completion retry/failover, and safe approval transaction rollback
 For Hermes calls, the primary model is retried before falling back to
 `hermes-fallback-1`; exhausted completion attempts return an auditable escalation
 payload instead of a silent failure.
+
+## Security Sentinel
+
+POD includes a defensive `security_sentinel` Hermes role and MCP tools for
+Hermes Agent/OpenClaw sidecar security checks. The sentinel checks MCP allowlists,
+readiness/logging contracts, ignored secret/memory files, and safe recovery plans.
+
+Run a read-only check:
+
+```bash
+uv run python scripts/security_self_check.py
+```
+
+Create a self-healing plan:
+
+```bash
+uv run python scripts/self_heal.py
+```
+
+Apply only local, reversible, non-destructive repairs:
+
+```bash
+uv run python scripts/self_heal.py --apply-safe
+```
+
+Token rotation, queue/database mutations, service restarts, marketplace actions,
+and permission changes always require explicit human confirmation.

@@ -9,6 +9,7 @@ AgentRole = Literal[
     "evidence_bundle",
     "runbook_executor",
     "operator_concierge",  # NousResearch sidecar integration — ops + approval concierge
+    "security_sentinel",  # Hermes/OpenClaw sidecar security self-check + safe healing plans
 ]
 
 
