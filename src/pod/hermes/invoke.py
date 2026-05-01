@@ -13,6 +13,7 @@ invoke() call, mirroring the execute_code pattern from NousResearch's agentic de
 import time
 import json
 import hashlib
+import asyncio
 import structlog
 import litellm
 from typing import Any
@@ -31,6 +32,8 @@ from pod.sidecar.operator_tools import register_operator_tool_impls
 log = structlog.get_logger()
 
 MAX_TURNS = 5  # agentic loop cap — prevents runaway tool chaining
+COMPLETION_TIMEOUT_S = 60
+COMPLETION_RETRY_DELAY_S = 0.2
 
 _ESCALATION_THRESHOLDS: dict[str, float] = {
     "research_coordinator": 0.65,
@@ -44,6 +47,12 @@ _ESCALATION_THRESHOLDS: dict[str, float] = {
 
 # Skills base path — resolved relative to repo root
 _SKILLS_DIR = Path(__file__).parent.parent.parent.parent / "skills"
+
+
+class CompletionFailoverExhausted(Exception):
+    def __init__(self, failures: list[dict[str, Any]]):
+        self.failures = failures
+        super().__init__(failures[-1]["message"] if failures else "completion failed")
 
 
 def _compute_confidence(content: str) -> float:
@@ -74,6 +83,53 @@ def _build_skill_context(skill_refs: list[str]) -> str:
         if content:
             parts.append(f"## Skill: {ref}\n{content}")
     return "\n\n".join(parts)
+
+
+def _completion_models(initial_model: str) -> list[str]:
+    if initial_model == "hermes-primary":
+        return ["hermes-primary", "hermes-primary", "hermes-fallback-1"]
+    return ["hermes-fallback-1", "hermes-fallback-1"]
+
+
+async def _completion_with_failover(
+    *,
+    model: str,
+    messages: list[dict],
+    tools: list[dict],
+) -> tuple[Any, str, list[dict[str, Any]]]:
+    failures: list[dict[str, Any]] = []
+    candidates = _completion_models(model)
+
+    for attempt, candidate in enumerate(candidates, start=1):
+        try:
+            response = await litellm.acompletion(
+                model=candidate,
+                messages=messages,
+                tools=tools,
+                tool_choice="auto",
+                timeout=COMPLETION_TIMEOUT_S,
+            )
+            if failures:
+                log.warning(
+                    "hermes.completion_recovered",
+                    model=candidate,
+                    attempt=attempt,
+                    previous_failures=failures,
+                )
+            return response, candidate, failures
+        except Exception as exc:
+            failure = {
+                "model": candidate,
+                "attempt": attempt,
+                "error_type": type(exc).__name__,
+                "message": str(exc),
+            }
+            failures.append(failure)
+            log.warning("hermes.completion_attempt_failed", **failure)
+            if attempt < len(candidates):
+                await asyncio.sleep(COMPLETION_RETRY_DELAY_S * attempt)
+
+    raise CompletionFailoverExhausted(failures)
 
 
 async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOutput:
@@ -125,13 +181,25 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
         turns_used += 1
 
         try:
-            response = await litellm.acompletion(
+            response, requested_model, completion_failures = await _completion_with_failover(
                 model=model,
                 messages=messages,
                 tools=tools,
-                tool_choice="auto",
             )
-        except Exception as exc:
+            model = requested_model
+            if completion_failures:
+                tool_call_results.append({
+                    "tool": "llm_completion",
+                    "tc_id": f"completion-recovery-{turns_used}",
+                    "ok": True,
+                    "stub": False,
+                    "result": {
+                        "recovered": True,
+                        "model": requested_model,
+                        "failures": completion_failures,
+                    },
+                })
+        except CompletionFailoverExhausted as exc:
             completion_failed = True
             tool_calls_failed.append("llm_completion")
             content = json.dumps(
@@ -139,11 +207,12 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
                     "error_type": "llm_call_failed",
                     "message": str(exc),
                     "role": input.role,
-                    "model": model,
+                    "model": exc.failures[-1]["model"] if exc.failures else model,
+                    "failures": exc.failures,
                     "recommended_action": "escalate_to_operator",
                 }
             )
-            log.error("hermes.completion_failed", role=input.role, model=model, error=str(exc))
+            log.error("hermes.completion_failed", role=input.role, model=model, failures=exc.failures)
             break
 
         usage = response.usage

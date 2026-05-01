@@ -1,5 +1,6 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
+from unittest.mock import AsyncMock
 
 from sqlalchemy.dialects import postgresql
 
@@ -15,6 +16,7 @@ from pod.approval.api import (
 class FakeSettings:
     internal_api_token = "test-token"
     telegram_bot_token = "telegram-token"
+    database_url = "postgresql+asyncpg://pod:pod@localhost:5432/pod"
 
 
 class FakeTelegramClient:
@@ -38,14 +40,21 @@ class FakeDbSession:
     def __init__(self):
         self.statements = []
         self.commits = 0
+        self.rollbacks = 0
         self.execute_result = None
+        self.commit_error = None
 
     async def execute(self, statement):
         self.statements.append(statement)
         return self.execute_result
 
     async def commit(self):
+        if self.commit_error:
+            raise self.commit_error
         self.commits += 1
+
+    async def rollback(self):
+        self.rollbacks += 1
 
     def params_for(self, index: int) -> dict:
         return self.statements[index].compile().params
@@ -167,6 +176,37 @@ async def test_send_approval_persists_approval_request(fake_db):
 
 
 @pytest.mark.asyncio
+async def test_send_approval_rolls_back_and_skips_telegram_when_persistence_fails():
+    session = FakeDbSession()
+    session.commit_error = RuntimeError("database commit failed")
+    telegram = FakeTelegramClient()
+    app.dependency_overrides[get_settings] = lambda: FakeSettings()
+    app.dependency_overrides[get_telegram_client] = lambda: telegram
+    app.dependency_overrides[get_db_session] = lambda: session
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            response = await client.post(
+                "/approvals/send",
+                headers={"X-Token": "test-token"},
+                json={
+                    "chat_id": 12345,
+                    "concept_id": "concept-1",
+                    "design_preview_url": "https://r2.example/preview.png",
+                },
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 500
+    assert session.rollbacks == 1
+    assert telegram.prompts == []
+
+
+@pytest.mark.asyncio
 async def test_callback_records_decision_from_button_data(fake_telegram):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -235,6 +275,7 @@ async def test_callback_returns_404_when_approval_is_missing(fake_db):
     assert response.status_code == 404
     assert response.json() == {"detail": "approval not found"}
     assert fake_db.commits == 0
+    assert fake_db.rollbacks == 1
 
 
 @pytest.mark.asyncio
@@ -246,3 +287,24 @@ async def test_health_returns_ok(fake_telegram):
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_ready_reports_dependency_status(mocker):
+    mocker.patch(
+        "pod.approval.api.check_database",
+        new=AsyncMock(return_value={"status": "ok"}),
+    )
+    app.dependency_overrides[get_settings] = lambda: FakeSettings()
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get("/ready")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ready"
+    assert response.json()["checks"]["database"] == {"status": "ok"}

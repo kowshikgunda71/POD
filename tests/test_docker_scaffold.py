@@ -37,7 +37,7 @@ def test_compose_adds_healthchecks_for_http_services():
     compose = (ROOT / "docker-compose.yml").read_text()
 
     assert "healthcheck:" in compose
-    assert "http://localhost:8000/health" in compose
+    assert "http://localhost:8000/ready" in compose
     assert "depends_on:" in compose
 
 

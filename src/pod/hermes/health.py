@@ -10,6 +10,7 @@ async def probe_primary() -> bool:
             model="hermes-primary",
             messages=[{"role": "user", "content": "ping"}],
             max_tokens=1,
+            timeout=10,
         )
         return True
     except Exception as exc:

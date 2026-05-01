@@ -3,16 +3,20 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+import structlog
 
 from pod.adapters.telegram import TelegramClient
 from pod.config import Settings
 from pod.db import approvals, make_engine, make_session_factory
+from pod.observability.health import check_database, readiness, required_check
 from pod.observability.logging import install_request_logging
 
 app = FastAPI(title="POD Approval Surface")
 install_request_logging(app, service_name="approval-api")
+log = structlog.get_logger()
 
 
 class ApprovalSendRequest(BaseModel):
@@ -94,9 +98,27 @@ def _approval_request_statement(
     )
 
 
+async def _rollback_if_possible(db_session: Any) -> None:
+    rollback = getattr(db_session, "rollback", None)
+    if rollback is not None:
+        await rollback()
+
+
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/ready")
+async def ready(settings: Settings = Depends(get_settings)) -> JSONResponse:
+    status_code, payload = readiness(
+        {
+            "database": await check_database(settings.database_url),
+            "telegram_bot_token": required_check(settings.telegram_bot_token),
+            "internal_api_token": required_check(settings.internal_api_token),
+        }
+    )
+    return JSONResponse(payload, status_code=status_code)
 
 
 @app.post("/approvals/send", dependencies=[Depends(_require_internal_token)])
@@ -105,20 +127,30 @@ async def send_approval(
     telegram: TelegramClient = Depends(get_telegram_client),
     db_session: Any | None = Depends(get_db_session),
 ) -> dict:
+    if db_session is not None:
+        try:
+            await db_session.execute(
+                _approval_request_statement(
+                    approval_id=_approval_id(request.concept_id),
+                    concept_id=request.concept_id,
+                    design_version_id=request.design_version_id or request.concept_id,
+                )
+            )
+            await db_session.commit()
+        except Exception as exc:
+            await _rollback_if_possible(db_session)
+            log.exception(
+                "approval.request.persist_failed",
+                concept_id=request.concept_id,
+                error_type=type(exc).__name__,
+            )
+            raise
+
     result = await telegram.send_approval_prompt(
         chat_id=request.chat_id,
         concept_id=request.concept_id,
         design_preview_url=request.design_preview_url,
     )
-    if db_session is not None:
-        await db_session.execute(
-            _approval_request_statement(
-                approval_id=_approval_id(request.concept_id),
-                concept_id=request.concept_id,
-                design_version_id=request.design_version_id or request.concept_id,
-            )
-        )
-        await db_session.commit()
 
     message_id = result.get("result", {}).get("message_id")
     return {
@@ -144,21 +176,34 @@ async def handle_callback(
         ) from exc
 
     if db_session is not None:
-        result = await db_session.execute(
-            approvals.update()
-            .where(approvals.c.approval_id == _approval_id(concept_id))
-            .values(
+        try:
+            result = await db_session.execute(
+                approvals.update()
+                .where(approvals.c.approval_id == _approval_id(concept_id))
+                .values(
+                    decision=decision,
+                    decided_by=request.decided_by,
+                    decided_at=datetime.now(timezone.utc),
+                )
+            )
+            if getattr(result, "rowcount", None) == 0:
+                await _rollback_if_possible(db_session)
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="approval not found",
+                )
+            await db_session.commit()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            await _rollback_if_possible(db_session)
+            log.exception(
+                "approval.callback.persist_failed",
+                concept_id=concept_id,
                 decision=decision,
-                decided_by=request.decided_by,
-                decided_at=datetime.now(timezone.utc),
+                error_type=type(exc).__name__,
             )
-        )
-        if getattr(result, "rowcount", None) == 0:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="approval not found",
-            )
-        await db_session.commit()
+            raise
 
     return {
         "approval_id": _approval_id(concept_id),

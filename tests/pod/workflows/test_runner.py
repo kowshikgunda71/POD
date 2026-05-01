@@ -69,3 +69,26 @@ async def test_unknown_workflow_returns_404(fake_graph):
         )
 
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_health_returns_ok(fake_graph):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_ready_reports_compiled_graph(fake_graph):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ready"
+    assert response.json()["checks"]["workflow_graph"]["status"] == "ok"

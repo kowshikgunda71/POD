@@ -1,8 +1,10 @@
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from pod.observability.health import readiness
 from pod.observability.logging import install_request_logging
 from pod.workflows.graph import build_graph
 
@@ -19,6 +21,24 @@ class WorkflowStartRequest(BaseModel):
 
 def get_workflow_graph():
     return build_graph()
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/ready")
+async def ready(graph=Depends(get_workflow_graph)) -> JSONResponse:
+    status_code, payload = readiness(
+        {
+            "workflow_graph": {
+                "status": "ok" if hasattr(graph, "ainvoke") else "error",
+                "message": "graph compiled" if hasattr(graph, "ainvoke") else "graph missing ainvoke",
+            }
+        }
+    )
+    return JSONResponse(payload, status_code=status_code)
 
 
 @app.post("/workflows/{workflow_name}/start")

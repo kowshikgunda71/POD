@@ -104,6 +104,15 @@ async def health() -> dict:
     return {"status": "ok", "service": "pod-operator-mcp"}
 
 
+@app.get("/ready")
+async def ready() -> dict:
+    return {
+        "status": "ready",
+        "service": "pod-operator-mcp",
+        "tools": len(OPERATOR_MCP_TOOLS),
+    }
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=8003, log_level="info")

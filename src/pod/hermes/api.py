@@ -1,8 +1,10 @@
 from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi.responses import JSONResponse
 
 from pod.config import Settings
 from pod.contracts.hermes import HermesInput, HermesOutput
 from pod.hermes.invoke import invoke
+from pod.observability.health import readiness, required_check
 from pod.observability.logging import install_request_logging
 from pod.sidecar.mcp_server import mcp_endpoint
 
@@ -28,6 +30,18 @@ def _require_internal_token(
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/ready")
+async def ready(settings: Settings = Depends(get_settings)) -> JSONResponse:
+    status_code, payload = readiness(
+        {
+            "deepinfra_api_key": required_check(settings.deepinfra_api_key),
+            "anthropic_api_key": required_check(settings.anthropic_api_key),
+            "internal_api_token": required_check(settings.internal_api_token),
+        }
+    )
+    return JSONResponse(payload, status_code=status_code)
 
 
 @app.post("/hermes/invoke", dependencies=[Depends(_require_internal_token)])

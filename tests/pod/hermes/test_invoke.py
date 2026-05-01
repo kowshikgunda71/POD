@@ -62,6 +62,30 @@ async def test_invoke_uses_fallback_model_name_when_primary_down(basic_input):
 
 
 @pytest.mark.asyncio
+async def test_invoke_fails_over_to_fallback_when_primary_completion_fails(basic_input):
+    content = '{"stalled_jobs": [], "retry_candidates": [], "dlq_items": [], "recommended_actions": []}'
+    completion = AsyncMock(side_effect=[
+        RuntimeError("primary blip"),
+        RuntimeError("primary still down"),
+        _mock_response(content, model="anthropic/claude-haiku-4-5-20251001"),
+    ])
+
+    with patch("pod.hermes.invoke.litellm.acompletion", new=completion):
+        with patch("pod.hermes.invoke.is_primary_healthy", new=AsyncMock(return_value=True)):
+            with patch("pod.hermes.invoke.asyncio.sleep", new=AsyncMock()):
+                with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.0):
+                    result = await invoke(basic_input)
+
+    assert result.escalation_recommended is False
+    assert result.model_used == "anthropic/claude-haiku-4-5-20251001"
+    assert completion.call_args_list[0].kwargs["model"] == "hermes-primary"
+    assert completion.call_args_list[1].kwargs["model"] == "hermes-primary"
+    assert completion.call_args_list[2].kwargs["model"] == "hermes-fallback-1"
+    assert result.tool_call_results[0]["tool"] == "llm_completion"
+    assert result.tool_call_results[0]["result"]["recovered"] is True
+
+
+@pytest.mark.asyncio
 async def test_invoke_sets_escalation_when_confidence_low(basic_input):
     content = "not json at all — confidence should be low"
     with patch("pod.hermes.invoke.litellm.acompletion", new=AsyncMock(return_value=_mock_response(content))):
@@ -103,8 +127,9 @@ async def test_invoke_returns_auditable_escalation_when_llm_call_fails(basic_inp
 
     with patch("pod.hermes.invoke.litellm.acompletion", new=AsyncMock(side_effect=RuntimeError("provider timeout"))):
         with patch("pod.hermes.invoke.is_primary_healthy", new=AsyncMock(return_value=True)):
-            with patch("pod.hermes.invoke.write_audit_row", new=audit_writer):
-                result = await invoke(basic_input, audit_conn=audit_conn)
+            with patch("pod.hermes.invoke.asyncio.sleep", new=AsyncMock()):
+                with patch("pod.hermes.invoke.write_audit_row", new=audit_writer):
+                    result = await invoke(basic_input, audit_conn=audit_conn)
 
     assert result.escalation_recommended is True
     assert result.confidence_score == 0.0

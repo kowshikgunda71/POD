@@ -64,3 +64,16 @@ async def test_mcp_server_supports_ping():
 
     assert response.status_code == 200
     assert response.json()["result"] == {}
+
+
+@pytest.mark.asyncio
+async def test_mcp_server_ready_reports_tool_count():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ready",
+        "service": "pod-operator-mcp",
+        "tools": len(OPERATOR_MCP_TOOLS),
+    }

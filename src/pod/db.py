@@ -62,7 +62,7 @@ approvals = Table("approvals", metadata,
 
 
 def make_engine(database_url: str):
-    return create_async_engine(database_url, echo=False)
+    return create_async_engine(database_url, echo=False, pool_pre_ping=True)
 
 
 def make_session_factory(engine):

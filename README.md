@@ -50,6 +50,11 @@ Useful service URLs:
 - Redis: `redis://localhost:6379/0`
 - ElasticMQ: `http://localhost:9324`
 
+Health endpoints:
+
+- `/health` — liveness only; process is running
+- `/ready` — readiness; required dependencies/configuration are usable
+
 ## Approval API
 
 Health:
@@ -145,3 +150,11 @@ Look for these events:
 
 - `http.request.completed` — request finished with status and duration
 - `http.request.failed` — unhandled exception with error type, message, and stack
+
+## Reliability Posture
+
+The local stack uses readiness healthchecks, database pool pre-ping, request IDs,
+bounded Hermes completion retry/failover, and safe approval transaction rollback.
+For Hermes calls, the primary model is retried before falling back to
+`hermes-fallback-1`; exhausted completion attempts return an auditable escalation
+payload instead of a silent failure.
