@@ -9,8 +9,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from pod.adapters.telegram import TelegramClient
 from pod.config import Settings
 from pod.db import approvals, make_engine, make_session_factory
+from pod.observability.logging import install_request_logging
 
 app = FastAPI(title="POD Approval Surface")
+install_request_logging(app, service_name="approval-api")
 
 
 class ApprovalSendRequest(BaseModel):

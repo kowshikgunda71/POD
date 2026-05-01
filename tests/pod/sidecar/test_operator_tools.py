@@ -55,3 +55,12 @@ async def test_mcp_server_calls_shared_operator_tool_handler():
     assert payload["isError"] is False
     assert tool_result == await call_operator_tool("approval_lookup", {"concept_id": "concept-1"})
     assert tool_result["concept_id"] == "concept-1"
+
+
+@pytest.mark.asyncio
+async def test_mcp_server_supports_ping():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 3, "method": "ping"})
+
+    assert response.status_code == 200
+    assert response.json()["result"] == {}

@@ -3,8 +3,11 @@ from fastapi import Depends, FastAPI, Header, HTTPException, status
 from pod.config import Settings
 from pod.contracts.hermes import HermesInput, HermesOutput
 from pod.hermes.invoke import invoke
+from pod.observability.logging import install_request_logging
+from pod.sidecar.mcp_server import mcp_endpoint
 
 app = FastAPI(title="POD Hermes API")
+install_request_logging(app, service_name="hermes-api")
 
 
 def get_settings() -> Settings:
@@ -30,3 +33,9 @@ async def health() -> dict[str, str]:
 @app.post("/hermes/invoke", dependencies=[Depends(_require_internal_token)])
 async def invoke_hermes(request: HermesInput) -> HermesOutput:
     return await invoke(request)
+
+
+# Hermes Agent connects to POD through this read-only MCP surface. Keeping it
+# on the existing Hermes API port avoids a second local service and matches the
+# documented `http://localhost:8002/mcp` sidecar config.
+app.add_api_route("/mcp", mcp_endpoint, methods=["POST"], include_in_schema=False)

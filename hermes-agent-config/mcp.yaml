@@ -1,21 +1,37 @@
-# NousResearch Hermes Agent — MCP server configuration for POD Operator Sidecar
+# NousResearch Hermes Agent - MCP server configuration for POD Operator Sidecar
 #
-# Place this file where Hermes Agent reads its MCP config.
-# Hermes Agent connects to the POD MCP server to get read-only system tools.
+# Merge this under `mcp_servers` in ~/.hermes/config.yaml, or copy this file to
+# the location Hermes Agent reads for MCP config.
 #
-# Start the POD MCP server first:
-#   uv run python -m pod.sidecar.mcp_server
+# Start the POD Hermes API first; it mounts the read-only MCP endpoint at /mcp:
+#   uv run uvicorn pod.hermes.api:app --host 0.0.0.0 --port 8002
 #
 # Hermes Agent install (if not already done):
 #   curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash
 
-mcpServers:
+mcp_servers:
   pod-operator:
     url: http://localhost:8002/mcp
     description: POD Operator read-only tools (health, queues, approvals, costs, runbooks)
-    # Tools available: system_health, queue_stats, approval_list, approval_lookup,
-    #                  cost_summary, audit_tail, runbook_list, concept_list
     enabled: true
+    connect_timeout: 10
+    timeout: 60
+    tools:
+      # Tight allowlist per Hermes MCP guidance. Add mutating tools only after
+      # audited confirm-gated Operator API endpoints exist.
+      include:
+        - system_health
+        - queue_stats
+        - approval_list
+        - approval_lookup
+        - cost_summary
+        - audit_tail
+        - runbook_list
+        - concept_list
+        - listing_quality_audit
+        - model_cutover_checklist
+      resources: false
+      prompts: false
 
   # Future: add Obsidian MCP server for vault read/write
   # obsidian:

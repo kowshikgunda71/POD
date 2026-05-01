@@ -73,7 +73,6 @@ _STUBS: dict[str, dict] = {
         "runbooks": ["RB-01-queue-stall", "RB-02-hermes-fallback", "RB-03-etsy-rate-limit",
                      "RB-04-printify-timeout", "RB-05-r2-upload-fail", "RB-06-telegram-bot-down"],
     },
-    "incident_note": {"written": True, "note_id": "stub-note-001", "vault_path": "POD/incidents/stub.md"},
     "audit_tail": {"rows": [], "count": 0},
     "concept_list": {"concepts": [], "total": 0, "states": {}},
 }

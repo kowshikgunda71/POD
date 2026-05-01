@@ -3,6 +3,7 @@ from httpx import ASGITransport, AsyncClient
 
 from pod.contracts.hermes import HermesOutput
 from pod.hermes.api import app, get_settings
+from pod.sidecar.operator_tools import OPERATOR_MCP_TOOLS
 
 
 class FakeSettings:
@@ -85,3 +86,19 @@ async def test_hermes_health_returns_ok():
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_hermes_api_mounts_read_only_mcp_endpoint():
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+
+    assert response.status_code == 200
+    expected_names = {tool["name"] for tool in OPERATOR_MCP_TOOLS}
+    actual_names = {tool["name"] for tool in response.json()["result"]["tools"]}
+    assert actual_names == expected_names

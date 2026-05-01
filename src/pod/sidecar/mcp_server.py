@@ -8,10 +8,10 @@ Hermes Agent sidecar answer ops and approval questions without direct DB access.
 All endpoints are READ-ONLY. Every mutation goes through the Approval API or
 Operator API with full audit trail and explicit Daisy confirmation.
 
-Run standalone:
+Run standalone on a non-conflicting port:
     uv run python -m pod.sidecar.mcp_server
 
-Or mount inside the main FastAPI app at /sidecar/mcp.
+The production-local path mounts this endpoint inside `pod.hermes.api` at /mcp.
 
 MCP protocol: JSON-RPC 2.0 over HTTP POST /mcp
 Spec: https://modelcontextprotocol.io/specification
@@ -24,6 +24,7 @@ from typing import Any
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from pod.observability.logging import install_request_logging
 from pod.sidecar.operator_tools import OPERATOR_MCP_TOOLS, call_operator_tool
 
 log = structlog.get_logger()
@@ -33,6 +34,7 @@ app = FastAPI(
     version="1.0.0",
     description="Read-only MCP interface for NousResearch Hermes Agent sidecar",
 )
+install_request_logging(app, service_name="pod-operator-mcp")
 
 # ---------------------------------------------------------------------------
 # JSON-RPC 2.0 MCP endpoint
@@ -65,6 +67,9 @@ async def mcp_endpoint(request: Request) -> JSONResponse:
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "pod-operator-mcp", "version": "1.0.0"},
         }))
+
+    if method == "ping":
+        return JSONResponse(_ok(id_, {}))
 
     if method == "tools/list":
         return JSONResponse(_ok(id_, {"tools": OPERATOR_MCP_TOOLS}))
@@ -101,4 +106,4 @@ async def health() -> dict:
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8002, log_level="info")
+    uvicorn.run(app, host="127.0.0.1", port=8003, log_level="info")

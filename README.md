@@ -104,3 +104,44 @@ curl -X POST http://localhost:8002/hermes/invoke \
     "correlation_id": "debug-queue-1"
   }'
 ```
+
+## Hermes Agent Sidecar
+
+POD exposes a read-only MCP endpoint on the Hermes API service so NousResearch
+Hermes Agent can act as an operator sidecar without direct database, queue, or
+marketplace access.
+
+```bash
+uv run uvicorn pod.hermes.api:app --host 0.0.0.0 --port 8002
+```
+
+Merge `hermes-agent-config/mcp.yaml` into `~/.hermes/config.yaml`, then reload
+Hermes MCP with `/reload-mcp`. The config uses a tight allowlist for health,
+queue, approval, audit, runbook, listing-quality, and model-cutover tools.
+
+Generate fresh session context:
+
+```bash
+uv run python -m pod.sidecar.operator_context --store-id store-1
+```
+
+Cron-friendly state snapshot for Hermes scheduled checks:
+
+```bash
+uv run python -m pod.sidecar.operator_context --store-id store-1 --snapshot-only
+```
+
+## Debug Logging
+
+FastAPI services emit JSON request logs with `request_id`, service name, method,
+path, status code, and duration. Pass `X-Request-ID` when debugging a specific
+call; the same value is echoed in the response and attached to exception logs.
+
+```bash
+curl http://localhost:8002/health -H "X-Request-ID: debug-hermes-1"
+```
+
+Look for these events:
+
+- `http.request.completed` — request finished with status and duration
+- `http.request.failed` — unhandled exception with error type, message, and stack

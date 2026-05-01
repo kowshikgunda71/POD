@@ -46,8 +46,9 @@ Runbook: <RB-XX step reference>
 Requires Daisy: <yes/no and why>
 ```
 
-### 5. Write Incident Note
-If severity >= medium, call `incident_note` with:
+### 5. Draft Incident Note
+If severity >= medium, draft an incident note for Daisy to confirm and file through
+an audited POD endpoint:
 - title: short description
 - summary: evidence + recommended action
 - runbook_ref: RB-XX
@@ -59,3 +60,4 @@ If severity >= medium, call `incident_note` with:
 - Always check queue_stats before recommending a consumer restart
 - If cost_summary.pct_used > 90%, alert Daisy immediately and suggest pausing non-critical jobs
 - Escalate to human if runbook step is marked human-required
+- Do not write incident notes, queue changes, or approval decisions directly

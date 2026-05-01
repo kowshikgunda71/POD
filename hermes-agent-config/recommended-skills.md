@@ -62,8 +62,9 @@ hermes skills search outlines
 
 ## Usage Pattern for POD
 
-1. Start the POD MCP server: `uv run python -m pod.sidecar.mcp_server`.
-2. Load `mcp/native-mcp` in Hermes and connect `hermes-agent-config/mcp.yaml`.
+1. Start the POD Hermes API: `uv run uvicorn pod.hermes.api:app --host 0.0.0.0 --port 8002`.
+2. Merge `hermes-agent-config/mcp.yaml` into `~/.hermes/config.yaml` and run `/reload-mcp`.
 3. Load `ops_copilot` for incidents and `approval_concierge` for approval reviews.
 4. Load `obsidian` or `llm-wiki` when the operator asks historical or architecture questions.
 5. Load `model_cutover_planner` before changing inference providers or routing.
+6. For scheduled checks, use `uv run python -m pod.sidecar.operator_context --snapshot-only` as the Hermes cron script input.

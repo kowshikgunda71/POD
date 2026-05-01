@@ -3,9 +3,11 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
 
+from pod.observability.logging import install_request_logging
 from pod.workflows.graph import build_graph
 
 app = FastAPI(title="POD Workflow Runner")
+install_request_logging(app, service_name="workflow-runner")
 
 
 class WorkflowStartRequest(BaseModel):
