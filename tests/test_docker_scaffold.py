@@ -25,7 +25,7 @@ def test_compose_defines_replicable_local_services():
     assert "hermes-api:" in compose
     assert "pod.workflows.runner:app" in compose
     assert "pod.hermes.api:app" in compose
-    assert "DEEPINFRA_API_KEY=docker-local-placeholder" in compose
+    assert "OPENAI_API_KEY=docker-local-placeholder" in compose
     assert "ANTHROPIC_API_KEY=docker-local-placeholder" in compose
     assert "STORE_ID=docker-local-store" in compose
     assert "INTERNAL_API_TOKEN=docker-local-token" in compose

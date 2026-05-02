@@ -5,7 +5,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     anthropic_api_key: str
-    deepinfra_api_key: str
+    openai_api_key: str = ""
     database_url: str
     redis_url: str = "redis://localhost:6379/0"
     store_id: str
@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     canva_client_secret: str = ""
 
     telegram_bot_token: str = ""
+    telegram_chat_id: int = 0  # Daisy's chat ID — required for approval prompts
 
     aws_region: str = "us-east-1"
     aws_access_key_id: str = ""

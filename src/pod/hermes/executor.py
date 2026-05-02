@@ -16,6 +16,38 @@ log = structlog.get_logger()
 
 # Structured stub responses — realistic shape so the LLM can reason over results
 _STUBS: dict[str, dict] = {
+    # concept_batch_scorer tools
+    "concept_score_batch": {
+        "ranked": [
+            {
+                "concept_id": "stub-001",
+                "title": "Objection Overruled Mug",
+                "overall_score": 0.80,
+                "humor_strength": "strong",
+                "ip_risk": "low",
+                "market_fit": 0.78,
+                "originality": 0.75,
+                "tags": ["lawyer mug", "courtroom humor", "attorney gift"],
+                "escalation_needed": False,
+                "rationale": "Strong niche appeal, low IP risk, clear buyer intent.",
+            },
+            {
+                "concept_id": "stub-002",
+                "title": "Habeas Corpus T-Shirt",
+                "overall_score": 0.68,
+                "humor_strength": "medium",
+                "ip_risk": "low",
+                "market_fit": 0.65,
+                "originality": 0.70,
+                "tags": ["law school gift", "legal humor tee"],
+                "escalation_needed": False,
+                "rationale": "Solid concept but narrower audience than mug.",
+            },
+        ],
+        "batch_confidence": 0.76,
+        "top_pick_concept_id": "stub-001",
+        "escalation_summary": "No concepts require escalation.",
+    },
     # research_coordinator tools
     "obsidian_write": {"written": True, "vault_path": "POD/concepts/stub.md"},
     "concept_score": {
@@ -75,6 +107,35 @@ _STUBS: dict[str, dict] = {
     },
     "audit_tail": {"rows": [], "count": 0},
     "concept_list": {"concepts": [], "total": 0, "states": {}},
+    # listing_quality_auditor tools
+    "etsy_tag_validator": {
+        "valid": True,
+        "tag_count": 5,
+        "trademark_flags": [],
+        "buyer_intent_present": True,
+        "niche_tags": ["lawyer", "attorney"],
+        "product_tags": ["mug", "gift"],
+        "warnings": [],
+    },
+    "policy_check_summary": {
+        "decision": "pass",
+        "rationale": "No IP risk or policy violations detected in stub mode.",
+        "checked_rules": [],
+    },
+    "asset_readiness_check": {
+        "asset_exists": True,
+        "product_type": "mug",
+        "resolution_ok": True,
+        "contrast_ok": True,
+        "warnings": [],
+    },
+    "evidence_completeness_check": {
+        "bundle_exists": False,
+        "hermes_audit_refs": [],
+        "hash_verified": False,
+        "missing_fields": ["evidence_bundle_id"],
+        "warnings": ["evidence_bundle_id not yet set — publish_node has not run"],
+    },
 }
 
 ToolImpl = Callable[[dict], Awaitable[dict]]

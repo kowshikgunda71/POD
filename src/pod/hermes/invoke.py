@@ -25,7 +25,6 @@ from pod.contracts.audit import HermesAuditRow
 from pod.hermes.audit import write_audit_row
 from pod.hermes.prompts import get_system_prompt
 from pod.hermes.tools import get_tools_for_role
-from pod.hermes.health import is_primary_healthy
 from pod.hermes.executor import execute_tool_calls
 from pod.sidecar.operator_tools import register_operator_tool_impls
 
@@ -34,6 +33,24 @@ log = structlog.get_logger()
 MAX_TURNS = 5  # agentic loop cap — prevents runaway tool chaining
 COMPLETION_TIMEOUT_S = 60
 COMPLETION_RETRY_DELAY_S = 0.2
+
+# Per-role model routing — primary and fallback from litellm.yaml tiers.
+# Orchestrator: GPT-4o → Claude Sonnet  (reasoning, human-facing, high-stakes)
+# Researcher:   GPT-4o-mini → Claude Haiku  (scoring, research, SEO)
+# Worker-*:     Claude Haiku → Claude Sonnet  (structured tasks; swap to Ollama when hardware arrives)
+_ROLE_MODELS: dict[str, tuple[str, str]] = {
+    "operator_concierge":      ("orchestrator-primary", "orchestrator-fallback"),
+    "listing_quality_auditor": ("orchestrator-primary", "orchestrator-fallback"),
+    "runbook_executor":        ("orchestrator-primary", "orchestrator-fallback"),
+    "security_sentinel":       ("orchestrator-primary", "orchestrator-fallback"),
+    "research_coordinator":    ("researcher-primary",   "researcher-fallback"),
+    "concept_batch_scorer":    ("researcher-primary",   "researcher-fallback"),
+    "listing_quality_auditor": ("orchestrator-primary", "orchestrator-fallback"),
+    "design_brief_normalizer": ("worker-design",        "orchestrator-fallback"),
+    "seo_pre_processor":       ("worker-seo",           "orchestrator-fallback"),
+    "queue_triage":            ("worker-ops",           "orchestrator-fallback"),
+    "evidence_bundle":         ("worker-evidence",      "orchestrator-fallback"),
+}
 
 _ESCALATION_THRESHOLDS: dict[str, float] = {
     "research_coordinator": 0.65,
@@ -44,6 +61,8 @@ _ESCALATION_THRESHOLDS: dict[str, float] = {
     "runbook_executor": 0.75,
     "operator_concierge": 0.60,
     "security_sentinel": 0.85,
+    "concept_batch_scorer": 0.65,
+    "listing_quality_auditor": 0.75,  # pre-approval: high bar before surfacing to operator
 }
 
 # Skills base path — resolved relative to repo root
@@ -86,20 +105,20 @@ def _build_skill_context(skill_refs: list[str]) -> str:
     return "\n\n".join(parts)
 
 
-def _completion_models(initial_model: str) -> list[str]:
-    if initial_model == "hermes-primary":
-        return ["hermes-primary", "hermes-primary", "hermes-fallback-1"]
-    return ["hermes-fallback-1", "hermes-fallback-1"]
+def _models_for_role(role: str) -> list[str]:
+    """Return [primary, primary-retry, fallback] for a role's assigned tier."""
+    primary, fallback = _ROLE_MODELS.get(role, ("orchestrator-primary", "orchestrator-fallback"))
+    return [primary, primary, fallback]
 
 
 async def _completion_with_failover(
     *,
-    model: str,
+    role: str,
     messages: list[dict],
     tools: list[dict],
 ) -> tuple[Any, str, list[dict[str, Any]]]:
     failures: list[dict[str, Any]] = []
-    candidates = _completion_models(model)
+    candidates = _models_for_role(role)
 
     for attempt, candidate in enumerate(candidates, start=1):
         try:
@@ -138,8 +157,10 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
     if input.role in {"operator_concierge", "security_sentinel"}:
         register_operator_tool_impls()
 
-    primary_healthy = await is_primary_healthy()
-    model = "hermes-primary" if primary_healthy else "hermes-fallback-1"
+    # Role determines the model tier — no global health probe needed.
+    # litellm failover handles provider outages within each tier.
+    primary_model, _ = _ROLE_MODELS.get(input.role, ("orchestrator-primary", "orchestrator-fallback"))
+    model = primary_model
 
     system_prompt = get_system_prompt(input.role)
     tools = get_tools_for_role(input.role)
@@ -183,7 +204,7 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
 
         try:
             response, requested_model, completion_failures = await _completion_with_failover(
-                model=model,
+                role=input.role,
                 messages=messages,
                 tools=tools,
             )

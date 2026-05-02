@@ -1,11 +1,61 @@
+import contextlib
 import json
+from datetime import datetime, timezone
+from typing import AsyncIterator
 
+import httpx
 import structlog
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from pod.contracts.evidence import BundleTimestamps, PolicyDecision
 from pod.contracts.hermes import HermesInput, HermesOutput
+from pod.db import listings, make_engine, make_session_factory
+from pod.evidence.bundler import build_bundle
 from pod.hermes.invoke import invoke
+from pod.policy.engine import check_policy
 from pod.workflows.state import ListingState
 
 log = structlog.get_logger()
+
+
+@contextlib.asynccontextmanager
+async def _node_db() -> AsyncIterator:
+    """Yield an async DB session, or None when config/DB is unavailable."""
+    try:
+        from pod.config import Settings
+        settings = Settings()
+    except Exception:
+        yield None
+        return
+    engine = make_engine(settings.database_url)
+    factory = make_session_factory(engine)
+    async with factory() as session:
+        yield session
+    await engine.dispose()
+
+
+async def _persist_listing(state: ListingState, session) -> None:
+    if session is None:
+        return
+    try:
+        stmt = (
+            pg_insert(listings)
+            .values(
+                listing_id=state.get("correlation_id") or state["concept_id"],
+                concept_id=state["concept_id"],
+                store_id=state["store_id"],
+                state=state.get("current_state", "concept_ingested"),
+                metadata={},
+            )
+            .on_conflict_do_update(
+                index_elements=["listing_id"],
+                set_={"state": state.get("current_state")},
+            )
+        )
+        await session.execute(stmt)
+        await session.commit()
+    except Exception as exc:
+        log.warning("workflow.db.persist_failed", error=str(exc))
 
 
 def _correlation_id(state: ListingState) -> str:
@@ -61,67 +111,86 @@ _NODE_ROLES = {
     "research": "research_coordinator",
     "design_brief": "design_brief_normalizer",
     "seo": "seo_pre_processor",
+    "audit": "listing_quality_auditor",
 }
 
 
 async def research_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="research", concept_id=state.get("concept_id"))
-    output = await invoke(
-        HermesInput(
-            role="research_coordinator",
-            task_prompt=json.dumps(
-                {
-                    "concept_id": state.get("concept_id"),
-                    "concept_data": state.get("concept_data", {}),
-                }
+    async with _node_db() as session:
+        output = await invoke(
+            HermesInput(
+                role="research_coordinator",
+                task_prompt=json.dumps(
+                    {
+                        "concept_id": state.get("concept_id"),
+                        "concept_data": state.get("concept_data", {}),
+                    }
+                ),
+                store_id=state["store_id"],
+                correlation_id=_correlation_id(state),
+                skill_refs=["concept_researcher", "llm_wiki_researcher", "web_researcher", "structured_output_enforcer"],
             ),
-            store_id=state["store_id"],
-            correlation_id=_correlation_id(state),
+            audit_conn=session,
         )
-    )
-    return _next_state_after_hermes(state, "research", output, "concept_data", "research_complete")
+        new_state = _next_state_after_hermes(state, "research", output, "concept_data", "research_complete")
+        await _persist_listing(new_state, session)
+    return new_state
 
 
 async def design_brief_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="design_brief", concept_id=state.get("concept_id"))
-    output = await invoke(
-        HermesInput(
-            role="design_brief_normalizer",
-            task_prompt=json.dumps(
-                {
-                    "concept_id": state.get("concept_id"),
-                    "concept_data": state.get("concept_data", {}),
-                }
+    async with _node_db() as session:
+        output = await invoke(
+            HermesInput(
+                role="design_brief_normalizer",
+                task_prompt=json.dumps(
+                    {
+                        "concept_id": state.get("concept_id"),
+                        "concept_data": state.get("concept_data", {}),
+                    }
+                ),
+                store_id=state["store_id"],
+                correlation_id=_correlation_id(state),
+                skill_refs=["meme_concept_ideator", "structured_output_enforcer"],
             ),
-            store_id=state["store_id"],
-            correlation_id=_correlation_id(state),
+            audit_conn=session,
         )
-    )
-    return _next_state_after_hermes(state, "design_brief", output, "design_spec", "design_spec_ready")
+        new_state = _next_state_after_hermes(state, "design_brief", output, "design_spec", "design_spec_ready")
+        await _persist_listing(new_state, session)
+    return new_state
 
 
 async def render_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="render", concept_id=state.get("concept_id"))
-    return {**state, "current_state": "design_rendered"}
+    new_state = {**state, "current_state": "design_rendered"}
+    async with _node_db() as session:
+        await _persist_listing(new_state, session)
+    return new_state
 
 
 async def seo_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="seo", concept_id=state.get("concept_id"))
-    output = await invoke(
-        HermesInput(
-            role="seo_pre_processor",
-            task_prompt=json.dumps(
-                {
-                    "concept_id": state.get("concept_id"),
-                    "design_spec": state.get("design_spec", {}),
-                    "rendered_asset_url": state.get("rendered_asset_url"),
-                }
+    async with _node_db() as session:
+        output = await invoke(
+            HermesInput(
+                role="seo_pre_processor",
+                task_prompt=json.dumps(
+                    {
+                        "concept_id": state.get("concept_id"),
+                        "design_spec": state.get("design_spec", {}),
+                        "rendered_asset_url": state.get("rendered_asset_url"),
+                    }
+                ),
+                store_id=state["store_id"],
+                correlation_id=_correlation_id(state),
+                skill_refs=["structured_output_enforcer"],
             ),
-            store_id=state["store_id"],
-            correlation_id=_correlation_id(state),
+            audit_conn=session,
         )
-    )
-    return _next_state_after_hermes(state, "seo", output, "seo_data", "seo_complete")
+        new_state = _next_state_after_hermes(state, "seo", output, "seo_data", "seo_complete")
+        await _persist_listing(new_state, session)
+    return new_state
 
 
 def route_after_hermes_node(state: ListingState) -> str:
@@ -132,24 +201,168 @@ def route_after_hermes_node(state: ListingState) -> str:
 
 async def policy_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="policy", concept_id=state.get("concept_id"))
-    return {**state, "current_state": "policy_checked"}
+    concept_data = state.get("concept_data") or {}
+    design_spec = state.get("design_spec") or {}
+
+    content = " ".join(filter(None, [
+        str(concept_data.get("title", "")),
+        str(concept_data.get("description", "")),
+        str(design_spec.get("product_type", "")),
+    ]))
+    tags = concept_data.get("tags", []) + design_spec.get("tags", [])
+
+    result = check_policy(content, tags)
+    log.info("workflow.policy", decision=result.decision, concept_id=state.get("concept_id"))
+
+    new_state: ListingState = {
+        **state,
+        "policy_decision": {
+            "decision": result.decision,
+            "rationale": result.rationale,
+            "checked_rules": result.checked_rules,
+        },
+        "current_state": "policy_checked",
+    }
+    async with _node_db() as session:
+        await _persist_listing(new_state, session)
+    return new_state
 
 
 async def approval_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="approval", concept_id=state.get("concept_id"))
-    return {**state, "current_state": "approval_requested"}
+    approval_id = f"approval:{state['concept_id']}"
+
+    try:
+        from pod.config import Settings
+        settings = Settings()
+        if settings.telegram_chat_id and settings.approval_api_url:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    f"{settings.approval_api_url}/approvals/send",
+                    json={
+                        "chat_id": settings.telegram_chat_id,
+                        "concept_id": state["concept_id"],
+                        "design_preview_url": state.get("rendered_asset_url") or "pending",
+                        "design_version_id": (state.get("design_spec") or {}).get("template_id"),
+                    },
+                    headers={"X-Token": settings.internal_api_token},
+                    timeout=10.0,
+                )
+                resp.raise_for_status()
+                approval_id = resp.json().get("approval_id", approval_id)
+    except Exception as exc:
+        log.warning("workflow.approval.send_skipped", error=str(exc),
+                    concept_id=state.get("concept_id"))
+
+    new_state: ListingState = {
+        **state,
+        "approval_id": approval_id,
+        "current_state": "approval_requested",
+    }
+    async with _node_db() as session:
+        await _persist_listing(new_state, session)
+    return new_state
 
 
 async def publish_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="publish", concept_id=state.get("concept_id"))
-    return {**state, "current_state": "published"}
+    now = datetime.now(timezone.utc)
+    listing_id = state.get("correlation_id") or state["concept_id"]
+
+    policy_raw = state.get("policy_decision") or {}
+    policy_decision = PolicyDecision(
+        decision=policy_raw.get("decision", "pass"),
+        rationale=policy_raw.get("rationale", "no policy check recorded"),
+        checked_rules=policy_raw.get("checked_rules", []),
+    )
+
+    try:
+        bundle = await build_bundle(
+            concept_id=state["concept_id"],
+            store_id=state["store_id"],
+            listing_id=listing_id,
+            marketplace="etsy",
+            approval_chain=[],
+            asset_urls=[u for u in [state.get("rendered_asset_url")] if u],
+            policy_decision=policy_decision,
+            hermes_audit_refs=[r.get("node", "") for r in state.get("hermes_runs", [])],
+            timestamps=BundleTimestamps(
+                concept_created=now,
+                design_rendered=now,
+                approved=now,
+                published=now,
+            ),
+        )
+        evidence_bundle_id = bundle.evidence_bundle_id
+        log.info("workflow.evidence.built", bundle_hash=bundle.bundle_hash,
+                 concept_id=state.get("concept_id"))
+    except Exception as exc:
+        log.error("workflow.evidence.failed", error=str(exc), concept_id=state.get("concept_id"))
+        evidence_bundle_id = None
+
+    new_state: ListingState = {
+        **state,
+        "listing_id": listing_id,
+        "evidence_bundle_id": evidence_bundle_id,
+        "current_state": "published",
+    }
+    async with _node_db() as session:
+        await _persist_listing(new_state, session)
+    return new_state
+
+
+async def audit_node(state: ListingState) -> ListingState:
+    log.info("workflow.node", node="audit", concept_id=state.get("concept_id"))
+    async with _node_db() as session:
+        output = await invoke(
+            HermesInput(
+                role="listing_quality_auditor",
+                task_prompt=json.dumps(
+                    {
+                        "concept_id": state.get("concept_id"),
+                        "concept_data": state.get("concept_data", {}),
+                        "design_spec": state.get("design_spec", {}),
+                        "seo_data": state.get("seo_data", {}),
+                        "policy_decision": state.get("policy_decision", {}),
+                        "rendered_asset_url": state.get("rendered_asset_url"),
+                        "hermes_runs": state.get("hermes_runs", []),
+                    }
+                ),
+                store_id=state["store_id"],
+                correlation_id=_correlation_id(state),
+                skill_refs=["listing_quality_auditor", "structured_output_enforcer", "trademark_screener"],
+            ),
+            audit_conn=session,
+        )
+        audit_result = output.result
+        new_state: ListingState = {
+            **state,
+            "audit_result": audit_result,
+            "hermes_runs": _append_hermes_run(state, "audit", output),
+            "current_state": "audit_complete",
+            "error": None,
+        }
+        if output.escalation_recommended:
+            new_state["current_state"] = "dead_letter"
+            new_state["error"] = f"Listing audit escalated: {output.reasoning_summary}"
+        await _persist_listing(new_state, session)
+    return new_state
+
+
+def route_after_audit(state: ListingState) -> str:
+    if state.get("current_state") == "dead_letter":
+        return "halt"
+    readiness = (state.get("audit_result") or {}).get("readiness", "approve_ready")
+    if readiness == "block_recommended":
+        return "blocked"
+    return "approval"
 
 
 def route_after_policy(state: ListingState) -> str:
     decision = state.get("policy_decision", {}).get("decision", "pass")
     if decision == "fail":
         return "blocked"
-    return "approval"
+    return "audit"
 
 
 def route_after_approval(state: ListingState) -> str:

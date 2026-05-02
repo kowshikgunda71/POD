@@ -36,7 +36,7 @@ async def health() -> dict[str, str]:
 async def ready(settings: Settings = Depends(get_settings)) -> JSONResponse:
     status_code, payload = readiness(
         {
-            "deepinfra_api_key": required_check(settings.deepinfra_api_key),
+            "openai_api_key": required_check(settings.openai_api_key),
             "anthropic_api_key": required_check(settings.anthropic_api_key),
             "internal_api_token": required_check(settings.internal_api_token),
         }

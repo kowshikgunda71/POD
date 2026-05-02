@@ -1,46 +1,134 @@
 # config/litellm.yaml
-# Bridge ↔ local seam. The ONLY 2 lines that change when M5 Ultra arrives.
+#
+# Three-tier model strategy (updated 2026-05-01 — based on Arena AI + HuggingFace leaderboards):
+#   ORCHESTRATOR  — Claude Opus 4.6 (primary) + Claude Sonnet 4.6 (fallback)
+#                   GPT-4o dropped; it is no longer in the Arena top-10 as of May 2026.
+#                   Claude Opus 4.6 is #3 on Arena (1497 Elo, 80.8% SWE-bench).
+#   RESEARCHER    — GPT-4o-mini (primary) + Claude Haiku (fallback)
+#                   researcher-economy slot added for DeepSeek V4 (bulk scoring, $0.28/1M).
+#   WORKER        — Claude Haiku now → local Ollama per-task when Mac Studio arrives.
+#                   Updated Mac Studio targets: Gemma 4 (multimodal/tool-call), Qwen3-Coder (SEO),
+#                   Gemma 4 E4B (ops), DeepSeek-R1 32B (evidence/reasoning).
+#   JUDGE         — Claude Sonnet (judge) + Claude Opus 4.7 (escalation-only)
+#
+# Hardware switch (Mac Studio ~WWDC June 2026):
+#   Uncomment the Mac Studio block for each worker role — one swap per role.
+#   Orchestrator + researcher tiers stay cloud permanently.
 
 model_list:
-  # === Hermes primary (the only lines that change between modes) ===
-  - model_name: hermes-primary
+
+  # ─── ORCHESTRATOR TIER ────────────────────────────────────────────────────
+  # Roles: operator_concierge, listing_quality_auditor, runbook_executor, security_sentinel
+  # Claude Opus 4.6: #3 Arena (1497), 80.8% SWE-bench, best real-world agentic workflows
+
+  - model_name: orchestrator-primary
     litellm_params:
-      # MODE A: bridge (active now — no hardware needed)
-      model: deepinfra/Qwen/Qwen3.5-35B-A3B
-      api_base: https://api.deepinfra.com/v1
-      api_key: os.environ/DEEPINFRA_API_KEY
-      # MODE B: local (uncomment + comment above when M5 Ultra arrives ~WWDC June 2026)
-      # model: ollama/qwen3.6:35b-a3b
-      # api_base: http://mac-studio.local:11434/v1
+      model: anthropic/claude-opus-4-6
+      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 45
+      max_retries: 2
+
+  - model_name: orchestrator-fallback
+    litellm_params:
+      model: anthropic/claude-sonnet-4-6
+      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 45
+
+  # ─── RESEARCHER TIER ──────────────────────────────────────────────────────
+  # Roles: research_coordinator, concept_batch_scorer
+  # researcher-economy: DeepSeek V4 — MIT license, $0.28/$0.42 per 1M tokens, 90% of GPT-5.4 quality
+
+  - model_name: researcher-primary
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: os.environ/OPENAI_API_KEY
       timeout: 30
       max_retries: 2
 
-  # === Hermes fallbacks (unchanged across modes) ===
-  - model_name: hermes-fallback-1
+  - model_name: researcher-fallback
     litellm_params:
       model: anthropic/claude-haiku-4-5-20251001
       api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 30
 
-  # === Always-cloud judge & worker tiers ===
+  - model_name: researcher-economy
+    litellm_params:
+      # DeepSeek V4: MIT license, $0.28/$0.42 per 1M tokens, 1M context window.
+      # Use for concept_batch_scorer bulk runs — route via _ROLE_MODELS when DEEPSEEK_API_KEY is set.
+      model: deepseek/deepseek-chat
+      api_key: os.environ/DEEPSEEK_API_KEY
+      timeout: 30
+
+  # ─── WORKER TIER ──────────────────────────────────────────────────────────
+  # Roles: design_brief_normalizer, seo_pre_processor, queue_triage, evidence_bundle
+  # Mac Studio: uncomment the local block, comment the cloud block — one swap per role.
+
+  - model_name: worker-design
+    litellm_params:
+      # Cloud: Claude Haiku (fast, structured output)
+      model: anthropic/claude-haiku-4-5-20251001
+      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 30
+      # Mac Studio: Gemma 4 26B MoE — multimodal (image+text+audio), native tool calling, 4B active/token, ~16GB VRAM
+      # model: ollama/gemma4:26b
+      # api_base: http://mac-studio.local:11434/v1
+
+  - model_name: worker-seo
+    litellm_params:
+      # Cloud: Claude Haiku
+      model: anthropic/claude-haiku-4-5-20251001
+      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 30
+      # Mac Studio: Qwen3-Coder 30B — #1 Berkeley Function Calling Leaderboard, 256K context, ~18GB VRAM
+      # model: ollama/qwen3-coder:30b
+      # api_base: http://mac-studio.local:11434/v1
+
+  - model_name: worker-ops
+    litellm_params:
+      # Cloud: Claude Haiku — fast enough for queue ops
+      model: anthropic/claude-haiku-4-5-20251001
+      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 20
+      # Mac Studio: Gemma 4 E4B — tiny (4.5B active), native tool calling, ~6GB VRAM
+      # model: ollama/gemma4
+      # api_base: http://mac-studio.local:11434/v1
+
+  - model_name: worker-evidence
+    litellm_params:
+      # Cloud: Claude Haiku — deterministic assembly, low reasoning needed
+      model: anthropic/claude-haiku-4-5-20251001
+      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 20
+      # Mac Studio: DeepSeek-R1 32B — chain-of-thought + tool use integrated, ~20GB VRAM
+      # model: ollama/deepseek-r1:32b
+      # api_base: http://mac-studio.local:11434/v1
+
+  # ─── JUDGE / ESCALATION TIER ──────────────────────────────────────────────
+  # Always cloud — fire only on escalation, cost is justified
+
   - model_name: judge
     litellm_params:
       model: anthropic/claude-sonnet-4-6
       api_key: os.environ/ANTHROPIC_API_KEY
       cache_control: {type: 'ephemeral'}
+      timeout: 60
 
   - model_name: judge-escalation
     litellm_params:
+      # Claude Opus 4.7: #5 Arena overall, #1 with thinking mode enabled
       model: anthropic/claude-opus-4-7
       api_key: os.environ/ANTHROPIC_API_KEY
-
-  - model_name: worker-default
-    litellm_params:
-      model: anthropic/claude-haiku-4-5-20251001
-      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 90
 
 router_settings:
   fallbacks:
-    - hermes-primary: [hermes-fallback-1]
+    - orchestrator-primary: [orchestrator-fallback]
+    - researcher-primary: [researcher-fallback]
+    - researcher-economy: [researcher-fallback]
+    - worker-design: [orchestrator-fallback]
+    - worker-seo: [orchestrator-fallback]
+    - worker-ops: [orchestrator-fallback]
+    - worker-evidence: [orchestrator-fallback]
   num_retries: 1
-  timeout: 30
+  timeout: 45
   cooldown_time: 30

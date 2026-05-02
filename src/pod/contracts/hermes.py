@@ -10,6 +10,8 @@ AgentRole = Literal[
     "runbook_executor",
     "operator_concierge",  # NousResearch sidecar integration — ops + approval concierge
     "security_sentinel",  # Hermes/OpenClaw sidecar security self-check + safe healing plans
+    "concept_batch_scorer",    # batch score multiple concept stubs in one invoke() call
+    "listing_quality_auditor", # pre-approval audit: SEO, policy, asset, evidence completeness
 ]
 
 

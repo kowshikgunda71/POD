@@ -8,7 +8,7 @@ from pod.sidecar.operator_tools import OPERATOR_MCP_TOOLS
 
 class FakeSettings:
     internal_api_token = "test-token"
-    deepinfra_api_key = "deepinfra-token"
+    openai_api_key = "openai-token"
     anthropic_api_key = "anthropic-token"
 
 
@@ -101,7 +101,7 @@ async def test_hermes_ready_reports_model_provider_configuration():
     assert response.json() == {
         "status": "ready",
         "checks": {
-            "deepinfra_api_key": {"status": "ok"},
+            "openai_api_key": {"status": "ok"},
             "anthropic_api_key": {"status": "ok"},
             "internal_api_token": {"status": "ok"},
         },

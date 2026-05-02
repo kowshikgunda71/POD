@@ -2,15 +2,16 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 import structlog
 
 from pod.adapters.telegram import TelegramClient
 from pod.config import Settings
-from pod.db import approvals, make_engine, make_session_factory
+from pod.db import approvals, listings, make_engine, make_session_factory
 from pod.observability.health import check_database, readiness, required_check
 from pod.observability.logging import install_request_logging
 
@@ -211,4 +212,105 @@ async def handle_callback(
         "decision": decision,
         "current_state": current_state,
         "decided_by": request.decided_by,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Operator read endpoints — used by the operator sidecar and approval dashboard
+# ---------------------------------------------------------------------------
+
+class OperatorDecideRequest(BaseModel):
+    decision: str = Field(pattern="^(approve|reject|block)$")
+    decided_by: str = Field(min_length=1)
+
+
+@app.get("/operator/approvals", dependencies=[Depends(_require_internal_token)])
+async def list_approvals(
+    store_id: str = Query(...),
+    limit: int = Query(default=20, ge=1, le=100),
+    db_session: Any | None = Depends(get_db_session),
+) -> dict:
+    if db_session is None:
+        return {"pending_approvals": [], "total": 0}
+
+    rows = (await db_session.execute(
+        select(approvals)
+        .where(approvals.c.decision.is_(None))
+        .order_by(approvals.c.requested_at.asc())
+        .limit(limit)
+    )).mappings().all()
+
+    items = [dict(r) for r in rows]
+    return {"pending_approvals": items, "total": len(items), "store_id": store_id}
+
+
+@app.get("/operator/approvals/{concept_id}", dependencies=[Depends(_require_internal_token)])
+async def get_approval(
+    concept_id: str,
+    db_session: Any | None = Depends(get_db_session),
+) -> dict:
+    if db_session is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable")
+
+    row = (await db_session.execute(
+        select(approvals).where(approvals.c.concept_id == concept_id)
+    )).mappings().first()
+
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval not found")
+    return dict(row)
+
+
+@app.get("/operator/listings", dependencies=[Depends(_require_internal_token)])
+async def list_listings(
+    store_id: str = Query(...),
+    state: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    db_session: Any | None = Depends(get_db_session),
+) -> dict:
+    if db_session is None:
+        return {"listings": [], "total": 0}
+
+    q = select(listings).where(listings.c.store_id == store_id)
+    if state:
+        q = q.where(listings.c.state == state)
+    q = q.order_by(listings.c.created_at.desc()).limit(limit)
+
+    rows = (await db_session.execute(q)).mappings().all()
+    items = [dict(r) for r in rows]
+    return {"listings": items, "total": len(items), "store_id": store_id, "state_filter": state}
+
+
+@app.post("/operator/approvals/{concept_id}/decide", dependencies=[Depends(_require_internal_token)])
+async def operator_decide(
+    concept_id: str,
+    request: OperatorDecideRequest,
+    db_session: Any | None = Depends(get_db_session),
+) -> dict:
+    """Confirm-gated approval decision for the operator sidecar."""
+    if db_session is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable")
+
+    result = await db_session.execute(
+        approvals.update()
+        .where(approvals.c.concept_id == concept_id)
+        .where(approvals.c.decision.is_(None))
+        .values(
+            decision=request.decision,
+            decided_by=request.decided_by,
+            decided_at=datetime.now(timezone.utc),
+        )
+    )
+    if getattr(result, "rowcount", None) == 0:
+        await _rollback_if_possible(db_session)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="pending approval not found")
+    await db_session.commit()
+    log.info("operator.decide", concept_id=concept_id,
+             decision=request.decision, decided_by=request.decided_by)
+    return {
+        "concept_id": concept_id,
+        "decision": request.decision,
+        "decided_by": request.decided_by,
+        "current_state": _state_for_decision(request.decision),
     }

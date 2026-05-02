@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
+import httpx
+
 ToolHandler = Callable[[dict], Awaitable[dict]]
 
 OPERATOR_MCP_TOOLS: list[dict[str, Any]] = [
@@ -151,24 +153,59 @@ async def _handle_queue_stats(args: dict) -> dict:
     return {"queue": args.get("queue_name", "default"), "pending": 0, "processing": 0, "dlq": 0}
 
 
+def _operator_api_headers() -> dict[str, str]:
+    try:
+        from pod.config import Settings
+        return {"X-Token": Settings().internal_api_token}
+    except Exception:
+        return {}
+
+
+def _operator_api_base() -> str:
+    try:
+        from pod.config import Settings
+        return Settings().approval_api_url
+    except Exception:
+        return "http://localhost:8000"
+
+
 async def _handle_approval_list(args: dict) -> dict:
-    return {
-        "pending_approvals": [],
-        "total": 0,
-        "oldest_age_hours": 0,
-        "store_id": args.get("store_id"),
-    }
+    store_id = args.get("store_id", "")
+    limit = args.get("limit", 20)
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                f"{_operator_api_base()}/operator/approvals",
+                params={"store_id": store_id, "limit": limit},
+                headers=_operator_api_headers(),
+            )
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return {"pending_approvals": [], "total": 0, "oldest_age_hours": 0, "store_id": store_id}
 
 
 async def _handle_approval_lookup(args: dict) -> dict:
-    return {
-        "concept_id": args.get("concept_id"),
-        "status": "pending",
-        "design_spec": None,
-        "seo_data": None,
-        "policy_decision": None,
-        "asset_preview_url": None,
-    }
+    concept_id = args.get("concept_id", "")
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                f"{_operator_api_base()}/operator/approvals/{concept_id}",
+                headers=_operator_api_headers(),
+            )
+            if resp.status_code == 404:
+                return {"concept_id": concept_id, "status": "not_found"}
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return {
+            "concept_id": concept_id,
+            "status": "pending",
+            "design_spec": None,
+            "seo_data": None,
+            "policy_decision": None,
+            "asset_preview_url": None,
+        }
 
 
 async def _handle_cost_summary(args: dict) -> dict:
@@ -200,7 +237,25 @@ async def _handle_runbook_list(_args: dict) -> dict:
 
 
 async def _handle_concept_list(args: dict) -> dict:
-    return {"concepts": [], "total": 0, "state": args.get("state"), "store_id": args.get("store_id")}
+    store_id = args.get("store_id", "")
+    state = args.get("state")
+    limit = args.get("limit", 20)
+    try:
+        params: dict = {"store_id": store_id, "limit": limit}
+        if state:
+            params["state"] = state
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                f"{_operator_api_base()}/operator/listings",
+                params=params,
+                headers=_operator_api_headers(),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return {"concepts": data.get("listings", []), "total": data.get("total", 0),
+                    "state": state, "store_id": store_id}
+    except Exception:
+        return {"concepts": [], "total": 0, "state": state, "store_id": store_id}
 
 
 async def _handle_listing_quality_audit(args: dict) -> dict:

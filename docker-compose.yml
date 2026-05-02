@@ -12,7 +12,7 @@ services:
       - AWS_REGION=us-east-1
       - AWS_ACCESS_KEY_ID=local
       - AWS_SECRET_ACCESS_KEY=local
-      - DEEPINFRA_API_KEY=docker-local-placeholder
+      - OPENAI_API_KEY=docker-local-placeholder
       - ANTHROPIC_API_KEY=docker-local-placeholder
       - STORE_ID=docker-local-store
       - INTERNAL_API_TOKEN=docker-local-token
@@ -60,7 +60,7 @@ services:
       - AWS_REGION=us-east-1
       - AWS_ACCESS_KEY_ID=local
       - AWS_SECRET_ACCESS_KEY=local
-      - DEEPINFRA_API_KEY=docker-local-placeholder
+      - OPENAI_API_KEY=docker-local-placeholder
       - ANTHROPIC_API_KEY=docker-local-placeholder
       - STORE_ID=docker-local-store
       - INTERNAL_API_TOKEN=docker-local-token
@@ -108,7 +108,7 @@ services:
       - AWS_REGION=us-east-1
       - AWS_ACCESS_KEY_ID=local
       - AWS_SECRET_ACCESS_KEY=local
-      - DEEPINFRA_API_KEY=docker-local-placeholder
+      - OPENAI_API_KEY=docker-local-placeholder
       - ANTHROPIC_API_KEY=docker-local-placeholder
       - STORE_ID=docker-local-store
       - INTERNAL_API_TOKEN=docker-local-token

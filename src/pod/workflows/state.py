@@ -7,6 +7,7 @@ ListingStateValue = Literal[
     "design_rendered",
     "seo_complete",
     "policy_checked",
+    "audit_complete",
     "approval_requested",
     "approved",
     "published",
@@ -27,6 +28,7 @@ class ListingState(TypedDict, total=False):
     seo_data: dict[str, Any]
     hermes_runs: list[dict[str, Any]]
     policy_decision: dict[str, Any]
+    audit_result: dict[str, Any]
     approval_id: str
     listing_id: str
     evidence_bundle_id: str
