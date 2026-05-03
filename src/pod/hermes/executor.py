@@ -8,6 +8,7 @@ all execution to the caller. This module owns that dispatch layer.
 Stubs are safe in development — they log and return structured mock data.
 Register real implementations via register_tool_impl() as infra comes online.
 """
+
 import json
 import structlog
 from typing import Any, Callable, Awaitable
@@ -51,18 +52,26 @@ _STUBS: dict[str, dict] = {
     # research_coordinator tools
     "obsidian_write": {"written": True, "vault_path": "POD/concepts/stub.md"},
     "concept_score": {
-        "score": 0.72, "ip_risk": "low",
-        "humor_strength": "medium", "market_fit": 0.68,
+        "score": 0.72,
+        "ip_risk": "low",
+        "humor_strength": "medium",
+        "market_fit": 0.68,
         "originality": 0.70,
     },
-    "tag_enrich": {"enriched_tags": ["law humor", "lawyer gift", "legal mug", "attorney funny"]},
+    "tag_enrich": {
+        "enriched_tags": ["law humor", "lawyer gift", "legal mug", "attorney funny"]
+    },
     # design_brief_normalizer tools
     "brand_kit_lookup": {
         "fonts": ["Montserrat", "Playfair Display"],
         "colors": ["#1a1a2e", "#f5f5f5", "#e94560"],
         "logo_ref": "r2://brand/logo-v2.svg",
     },
-    "template_match": {"template_id": "law-humor-tee-v2", "confidence": 0.81, "alternatives": []},
+    "template_match": {
+        "template_id": "law-humor-tee-v2",
+        "confidence": 0.81,
+        "alternatives": [],
+    },
     "spec_validate": {"valid": True, "warnings": [], "errors": []},
     # seo_pre_processor tools
     "etsy_keyword_lookup": {
@@ -73,7 +82,13 @@ _STUBS: dict[str, dict] = {
         ]
     },
     "competitor_tag_scan": {
-        "top_tags": ["lawyer gift", "attorney humor", "law school graduation", "legal mug", "bar exam"],
+        "top_tags": [
+            "lawyer gift",
+            "attorney humor",
+            "law school graduation",
+            "legal mug",
+            "bar exam",
+        ],
         "niche_saturation": "medium",
     },
     # queue_triage tools
@@ -98,12 +113,20 @@ _STUBS: dict[str, dict] = {
     "queue_stats": {"pending": 0, "processing": 0, "dlq": 0, "paused": False},
     "approval_list": {"pending_approvals": [], "total": 0, "oldest_age_hours": 0},
     "cost_summary": {
-        "today_usd": 0.0, "week_usd": 0.0,
-        "budget_remaining_usd": 50.0, "budget_pct_used": 0.0,
+        "today_usd": 0.0,
+        "week_usd": 0.0,
+        "budget_remaining_usd": 50.0,
+        "budget_pct_used": 0.0,
     },
     "runbook_list": {
-        "runbooks": ["RB-01-queue-stall", "RB-02-hermes-fallback", "RB-03-etsy-rate-limit",
-                     "RB-04-printify-timeout", "RB-05-r2-upload-fail", "RB-06-telegram-bot-down"],
+        "runbooks": [
+            "RB-01-queue-stall",
+            "RB-02-hermes-fallback",
+            "RB-03-etsy-rate-limit",
+            "RB-04-printify-timeout",
+            "RB-05-r2-upload-fail",
+            "RB-06-telegram-bot-down",
+        ],
     },
     "audit_tail": {"rows": [], "count": 0},
     "concept_list": {"concepts": [], "total": 0, "states": {}},

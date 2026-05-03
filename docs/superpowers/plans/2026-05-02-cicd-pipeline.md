@@ -8,6 +8,8 @@
 
 **Tech Stack:** GitHub Actions, Docker Compose, uv, ruff, pyright, pytest, Alembic, Telegram Bot API
 
+**Implementation status (2026-05-03):** Tasks 1-5 are implemented in the repo and committed locally. Local verification passed for `uv sync --dev`, `uv run ruff check src/ tests/`, `uv run ruff format --check src/ tests/`, YAML parsing via Ruby, Makefile tab inspection, and `uv run pytest` (80 passed). `uv run pyright src/` still reports the known baseline 30 errors and remains warning-only in CI. Docker compose verification is pending because `docker` is not installed or not on PATH on the current machine. Push is still pending.
+
 > **Before starting:** Replace every occurrence of `<your-org>/<repo>` in this plan with your actual GitHub repository path (e.g. `kowshik/pod`). It appears in Tasks 3, 4, 6, and 7.
 
 ---
@@ -29,7 +31,7 @@
 **Files:**
 - Modify: `pyproject.toml`
 
-- [ ] **Step 1: Add ruff and pyright to the dev dependency group**
+- [x] **Step 1: Add ruff and pyright to the dev dependency group**
 
 Open `pyproject.toml` and update `[dependency-groups]` to:
 
@@ -45,7 +47,7 @@ dev = [
 ]
 ```
 
-- [ ] **Step 2: Sync the lockfile**
+- [x] **Step 2: Sync the lockfile**
 
 ```bash
 uv sync --dev
@@ -53,7 +55,7 @@ uv sync --dev
 
 Expected: `uv.lock` updates, no errors.
 
-- [ ] **Step 3: Verify ruff runs**
+- [x] **Step 3: Verify ruff runs**
 
 ```bash
 uv run ruff check src/ tests/
@@ -61,7 +63,7 @@ uv run ruff check src/ tests/
 
 Expected: either `All checks passed!` or a list of lint errors to fix. Fix any errors before continuing.
 
-- [ ] **Step 4: Verify pyright runs**
+- [x] **Step 4: Verify pyright runs**
 
 ```bash
 uv run pyright src/
@@ -69,7 +71,9 @@ uv run pyright src/
 
 Expected: either `0 errors, 0 warnings` or type errors. Note any errors — they will be non-blocking in CI (warning-only) so you don't need to fix them now.
 
-- [ ] **Step 5: Commit**
+Current result: 30 baseline errors remain in `approval`, `evidence`, `sidecar`, and `workflows`; CI keeps pyright non-blocking until a dedicated type-hardening pass.
+
+- [x] **Step 5: Commit**
 
 ```bash
 git add pyproject.toml uv.lock
@@ -85,7 +89,7 @@ git commit -m "chore: add ruff and pyright to dev dependencies"
 
 The test compose file is a standalone stack — it does NOT extend `docker-compose.yml`. It uses `tmpfs` for Postgres data so the DB is always clean and tears down completely after each run.
 
-- [ ] **Step 1: Create docker-compose.test.yml**
+- [x] **Step 1: Create docker-compose.test.yml**
 
 ```yaml
 services:
@@ -149,6 +153,8 @@ docker compose -f docker-compose.test.yml up --abort-on-container-exit --exit-co
 
 Expected: All services start, tests run, `test-runner` exits 0.
 
+Current result: pending on this machine because `docker` is unavailable (`zsh:1: command not found: docker`).
+
 If tests fail, fix them before continuing — the CI will gate on this.
 
 - [ ] **Step 3: Tear down the test stack**
@@ -159,7 +165,7 @@ docker compose -f docker-compose.test.yml down -v
 
 Expected: All containers removed, no volumes left behind.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docker-compose.test.yml
@@ -173,13 +179,13 @@ git commit -m "ci: add ephemeral test compose stack"
 **Files:**
 - Create: `.github/workflows/ci.yml`
 
-- [ ] **Step 1: Create the .github/workflows directory**
+- [x] **Step 1: Create the .github/workflows directory**
 
 ```bash
 mkdir -p .github/workflows
 ```
 
-- [ ] **Step 2: Create .github/workflows/ci.yml**
+- [x] **Step 2: Create .github/workflows/ci.yml**
 
 ```yaml
 name: CI
@@ -227,7 +233,7 @@ jobs:
         continue-on-error: true
 ```
 
-- [ ] **Step 3: Validate the YAML is well-formed**
+- [x] **Step 3: Validate the YAML is well-formed**
 
 ```bash
 python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml'))" && echo "YAML valid"
@@ -235,7 +241,11 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml'))" && ec
 
 Expected: `YAML valid`
 
+Current result: validated with Ruby's YAML parser because PyYAML is not installed in the local Python environment.
+
 - [ ] **Step 4: Commit and push to trigger the workflow**
+
+Current result: committed locally; push is pending.
 
 ```bash
 git add .github/workflows/ci.yml
@@ -256,7 +266,7 @@ Expected: CI workflow appears and is running (it will queue until the self-hoste
 **Files:**
 - Create: `.github/workflows/deploy.yml`
 
-- [ ] **Step 1: Create .github/workflows/deploy.yml**
+- [x] **Step 1: Create .github/workflows/deploy.yml**
 
 ```yaml
 name: Deploy to M5 Ultra
@@ -348,7 +358,7 @@ jobs:
             -d "text=❌ POD deploy FAILED — $(git rev-parse --short HEAD) — check GitHub Actions"
 ```
 
-- [ ] **Step 2: Validate the YAML**
+- [x] **Step 2: Validate the YAML**
 
 ```bash
 python3 -c "import yaml; yaml.safe_load(open('.github/workflows/deploy.yml'))" && echo "YAML valid"
@@ -356,7 +366,11 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/deploy.yml'))" &
 
 Expected: `YAML valid`
 
+Current result: validated with Ruby's YAML parser because PyYAML is not installed in the local Python environment.
+
 - [ ] **Step 3: Commit and push**
+
+Current result: committed locally; push is pending.
 
 ```bash
 git add .github/workflows/deploy.yml
@@ -379,7 +393,7 @@ Expected: "Deploy to M5 Ultra" workflow appears in the left sidebar with a "Run 
 
 **Prerequisite:** `make deploy` uses the `gh` CLI. Verify it's installed: `gh --version`. If not: `brew install gh && gh auth login`.
 
-- [ ] **Step 1: Create Makefile**
+- [x] **Step 1: Create Makefile**
 
 ```makefile
 .PHONY: test lint format typecheck deploy
@@ -403,13 +417,15 @@ deploy:
 
 > **Note:** The indentation in Makefiles MUST be a tab character (`\t`), not spaces. If your editor converts tabs to spaces, the Makefile will silently break. Verify with `cat -A Makefile | head -5` — you should see `^I` before each recipe line.
 
-- [ ] **Step 2: Verify tab indentation**
+- [x] **Step 2: Verify tab indentation**
 
 ```bash
 cat -A Makefile | grep "docker\|uv\|gh"
 ```
 
 Expected: Each line starts with `^I` (tab character).
+
+Current result: verified with `sed -n l Makefile` because macOS `cat` does not support `-A`.
 
 - [ ] **Step 3: Verify make test runs**
 
@@ -419,7 +435,9 @@ make test
 
 Expected: Same output as running docker compose manually — tests pass, containers tear down.
 
-- [ ] **Step 4: Commit**
+Current result: pending on this machine because `docker` is unavailable.
+
+- [x] **Step 4: Commit**
 
 ```bash
 git add Makefile

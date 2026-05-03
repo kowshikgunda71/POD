@@ -4,9 +4,14 @@ from pod.hermes.prompts import get_system_prompt
 
 def test_all_roles_have_prompts():
     roles = [
-        "research_coordinator", "design_brief_normalizer", "seo_pre_processor",
-        "queue_triage", "evidence_bundle", "runbook_executor",
-        "operator_concierge", "security_sentinel",
+        "research_coordinator",
+        "design_brief_normalizer",
+        "seo_pre_processor",
+        "queue_triage",
+        "evidence_bundle",
+        "runbook_executor",
+        "operator_concierge",
+        "security_sentinel",
     ]
     for role in roles:
         prompt = get_system_prompt(role)

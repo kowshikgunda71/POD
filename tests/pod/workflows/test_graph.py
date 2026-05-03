@@ -1,7 +1,12 @@
 from pod.workflows.state import ListingState
 from pod.workflows.graph import build_graph
 from pod.contracts.hermes import HermesOutput
-from pod.workflows.nodes import design_brief_node, research_node, route_after_hermes_node, seo_node
+from pod.workflows.nodes import (
+    design_brief_node,
+    research_node,
+    route_after_hermes_node,
+    seo_node,
+)
 
 
 def test_graph_compiles():
@@ -10,7 +15,9 @@ def test_graph_compiles():
 
 
 def test_initial_state_shape():
-    state = ListingState(concept_id="c1", store_id="s1", current_state="concept_ingested")
+    state = ListingState(
+        concept_id="c1", store_id="s1", current_state="concept_ingested"
+    )
     assert state["current_state"] == "concept_ingested"
     assert state["concept_id"] == "c1"
 
@@ -89,7 +96,9 @@ async def test_design_brief_node_invokes_hermes_for_design_spec(mocker):
 async def test_seo_node_invokes_hermes_for_listing_copy(mocker):
     invoke = mocker.patch(
         "pod.workflows.nodes.invoke",
-        return_value=_hermes_output({"title": "Billable Hours Mug", "tags": ["lawyer"]}),
+        return_value=_hermes_output(
+            {"title": "Billable Hours Mug", "tags": ["lawyer"]}
+        ),
     )
 
     result = await seo_node(

@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+
 @dataclass
 class PolicyResult:
     decision: Literal["pass", "fail", "review"]

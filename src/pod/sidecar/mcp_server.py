@@ -16,6 +16,7 @@ The production-local path mounts this endpoint inside `pod.hermes.api` at /mcp.
 MCP protocol: JSON-RPC 2.0 over HTTP POST /mcp
 Spec: https://modelcontextprotocol.io/specification
 """
+
 from __future__ import annotations
 
 import json
@@ -40,6 +41,7 @@ install_request_logging(app, service_name="pod-operator-mcp")
 # JSON-RPC 2.0 MCP endpoint
 # ---------------------------------------------------------------------------
 
+
 def _ok(id_: Any, result: Any) -> dict:
     return {"jsonrpc": "2.0", "id": id_, "result": result}
 
@@ -62,11 +64,16 @@ async def mcp_endpoint(request: Request) -> JSONResponse:
     log.info("mcp.request", method=method, id=id_)
 
     if method == "initialize":
-        return JSONResponse(_ok(id_, {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": "pod-operator-mcp", "version": "1.0.0"},
-        }))
+        return JSONResponse(
+            _ok(
+                id_,
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "pod-operator-mcp", "version": "1.0.0"},
+                },
+            )
+        )
 
     if method == "ping":
         return JSONResponse(_ok(id_, {}))
@@ -80,18 +87,30 @@ async def mcp_endpoint(request: Request) -> JSONResponse:
         try:
             result = await call_operator_tool(tool_name, tool_args)
             log.info("mcp.tool_called", tool=tool_name)
-            return JSONResponse(_ok(id_, {
-                "content": [{"type": "text", "text": json.dumps(result, indent=2)}],
-                "isError": False,
-            }))
+            return JSONResponse(
+                _ok(
+                    id_,
+                    {
+                        "content": [
+                            {"type": "text", "text": json.dumps(result, indent=2)}
+                        ],
+                        "isError": False,
+                    },
+                )
+            )
         except ValueError:
             return JSONResponse(_err(id_, -32602, f"Unknown tool: {tool_name}"))
         except Exception as exc:
             log.error("mcp.tool_error", tool=tool_name, error=str(exc))
-            return JSONResponse(_ok(id_, {
-                "content": [{"type": "text", "text": str(exc)}],
-                "isError": True,
-            }))
+            return JSONResponse(
+                _ok(
+                    id_,
+                    {
+                        "content": [{"type": "text", "text": str(exc)}],
+                        "isError": True,
+                    },
+                )
+            )
 
     if method == "notifications/initialized":
         return JSONResponse(_ok(id_, {}))
@@ -115,4 +134,5 @@ async def ready() -> dict:
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="127.0.0.1", port=8003, log_level="info")

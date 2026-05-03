@@ -10,6 +10,7 @@ NousResearch Hermes Agent integration: the multi-turn loop (execute_tool_calls b
 LLM turns) collapses what would otherwise be multi-step caller logic into a single
 invoke() call, mirroring the execute_code pattern from NousResearch's agentic design.
 """
+
 import time
 import json
 import hashlib
@@ -39,16 +40,16 @@ COMPLETION_RETRY_DELAY_S = 0.2
 # Researcher:   GPT-4o-mini → Claude Haiku  (scoring, research, SEO)
 # Worker-*:     Claude Haiku → Claude Sonnet  (structured tasks; swap to Ollama when hardware arrives)
 _ROLE_MODELS: dict[str, tuple[str, str]] = {
-    "operator_concierge":      ("orchestrator-primary", "orchestrator-fallback"),
+    "operator_concierge": ("orchestrator-primary", "orchestrator-fallback"),
     "listing_quality_auditor": ("orchestrator-primary", "orchestrator-fallback"),
-    "runbook_executor":        ("orchestrator-primary", "orchestrator-fallback"),
-    "security_sentinel":       ("orchestrator-primary", "orchestrator-fallback"),
-    "research_coordinator":    ("researcher-primary",   "researcher-fallback"),
-    "concept_batch_scorer":    ("researcher-primary",   "researcher-fallback"),
-    "design_brief_normalizer": ("worker-design",        "orchestrator-fallback"),
-    "seo_pre_processor":       ("worker-seo",           "orchestrator-fallback"),
-    "queue_triage":            ("worker-ops",           "orchestrator-fallback"),
-    "evidence_bundle":         ("worker-evidence",      "orchestrator-fallback"),
+    "runbook_executor": ("orchestrator-primary", "orchestrator-fallback"),
+    "security_sentinel": ("orchestrator-primary", "orchestrator-fallback"),
+    "research_coordinator": ("researcher-primary", "researcher-fallback"),
+    "concept_batch_scorer": ("researcher-primary", "researcher-fallback"),
+    "design_brief_normalizer": ("worker-design", "orchestrator-fallback"),
+    "seo_pre_processor": ("worker-seo", "orchestrator-fallback"),
+    "queue_triage": ("worker-ops", "orchestrator-fallback"),
+    "evidence_bundle": ("worker-evidence", "orchestrator-fallback"),
 }
 
 _ESCALATION_THRESHOLDS: dict[str, float] = {
@@ -106,7 +107,9 @@ def _build_skill_context(skill_refs: list[str]) -> str:
 
 def _models_for_role(role: str) -> list[str]:
     """Return [primary, primary-retry, fallback] for a role's assigned tier."""
-    primary, fallback = _ROLE_MODELS.get(role, ("orchestrator-primary", "orchestrator-fallback"))
+    primary, fallback = _ROLE_MODELS.get(
+        role, ("orchestrator-primary", "orchestrator-fallback")
+    )
     return [primary, primary, fallback]
 
 
@@ -158,7 +161,9 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
 
     # Role determines the model tier — no global health probe needed.
     # litellm failover handles provider outages within each tier.
-    primary_model, _ = _ROLE_MODELS.get(input.role, ("orchestrator-primary", "orchestrator-fallback"))
+    primary_model, _ = _ROLE_MODELS.get(
+        input.role, ("orchestrator-primary", "orchestrator-fallback")
+    )
     model = primary_model
 
     system_prompt = get_system_prompt(input.role)
@@ -172,17 +177,28 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
     if input.skill_refs:
         skill_context = _build_skill_context(input.skill_refs)
         if skill_context:
-            messages.append({
-                "role": "user",
-                "content": f"[PROCEDURAL SKILL CONTEXT — apply these guidelines to your task]\n\n{skill_context}",
-            })
-            messages.append({"role": "assistant", "content": "Understood. I'll apply those guidelines."})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": f"[PROCEDURAL SKILL CONTEXT — apply these guidelines to your task]\n\n{skill_context}",
+                }
+            )
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": "Understood. I'll apply those guidelines.",
+                }
+            )
 
     messages.append({"role": "user", "content": input.task_prompt})
 
-    log.info("hermes.invoked", role=input.role, model=model,
-             correlation_id=input.correlation_id,
-             skill_refs=input.skill_refs or [])
+    log.info(
+        "hermes.invoked",
+        role=input.role,
+        model=model,
+        correlation_id=input.correlation_id,
+        skill_refs=input.skill_refs or [],
+    )
 
     # Accumulators across turns
     tool_calls_made: list[str] = []
@@ -202,24 +218,30 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
         turns_used += 1
 
         try:
-            response, requested_model, completion_failures = await _completion_with_failover(
+            (
+                response,
+                requested_model,
+                completion_failures,
+            ) = await _completion_with_failover(
                 role=input.role,
                 messages=messages,
                 tools=tools,
             )
             model = requested_model
             if completion_failures:
-                tool_call_results.append({
-                    "tool": "llm_completion",
-                    "tc_id": f"completion-recovery-{turns_used}",
-                    "ok": True,
-                    "stub": False,
-                    "result": {
-                        "recovered": True,
-                        "model": requested_model,
-                        "failures": completion_failures,
-                    },
-                })
+                tool_call_results.append(
+                    {
+                        "tool": "llm_completion",
+                        "tc_id": f"completion-recovery-{turns_used}",
+                        "ok": True,
+                        "stub": False,
+                        "result": {
+                            "recovered": True,
+                            "model": requested_model,
+                            "failures": completion_failures,
+                        },
+                    }
+                )
         except CompletionFailoverExhausted as exc:
             completion_failed = True
             tool_calls_failed.append("llm_completion")
@@ -233,7 +255,12 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
                     "recommended_action": "escalate_to_operator",
                 }
             )
-            log.error("hermes.completion_failed", role=input.role, model=model, failures=exc.failures)
+            log.error(
+                "hermes.completion_failed",
+                role=input.role,
+                model=model,
+                failures=exc.failures,
+            )
             break
 
         usage = response.usage
@@ -252,11 +279,13 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
             break  # agent finished — no more tool calls requested
 
         # Append assistant message with pending tool calls
-        messages.append({
-            "role": "assistant",
-            "content": msg.content,
-            "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
-        })
+        messages.append(
+            {
+                "role": "assistant",
+                "content": msg.content,
+                "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
+            }
+        )
 
         # Execute all requested tools and feed results back into the thread
         dispatched = await execute_tool_calls(msg.tool_calls)
@@ -265,11 +294,13 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
             tool_call_results.append({"tool": tool_name, "tc_id": tc_id, **result})
             if not result.get("ok", True):
                 tool_calls_failed.append(tool_name)
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tc_id,
-                "content": json.dumps(result),
-            })
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc_id,
+                    "content": json.dumps(result),
+                }
+            )
 
     elapsed_ms = int(time.time() * 1000) - start_ms
 
@@ -310,13 +341,17 @@ async def invoke(input: HermesInput, audit_conn: Any | None = None) -> HermesOut
     if audit_conn is not None:
         await write_audit_row(audit_row, audit_conn)
 
-    log.info("hermes.completed", role=input.role, model_used=model_used,
-             latency_ms=elapsed_ms,
-             tokens=total_input_tokens + total_output_tokens,
-             cost_usd=total_cost_usd,
-             confidence_score=confidence,
-             turns_used=turns_used,
-             tool_calls=len(tool_calls_made))
+    log.info(
+        "hermes.completed",
+        role=input.role,
+        model_used=model_used,
+        latency_ms=elapsed_ms,
+        tokens=total_input_tokens + total_output_tokens,
+        cost_usd=total_cost_usd,
+        confidence_score=confidence,
+        turns_used=turns_used,
+        tool_calls=len(tool_calls_made),
+    )
 
     return HermesOutput(
         result=result_dict,

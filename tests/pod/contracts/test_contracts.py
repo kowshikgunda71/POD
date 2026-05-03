@@ -56,15 +56,23 @@ def test_hermes_input_accepts_security_sentinel_role():
 
 def test_hermes_input_rejects_empty_prompt():
     with pytest.raises(Exception):
-        HermesInput(role="queue_triage", task_prompt="", store_id="s", correlation_id="c")
+        HermesInput(
+            role="queue_triage", task_prompt="", store_id="s", correlation_id="c"
+        )
 
 
 def test_hermes_output_confidence_bounds():
     with pytest.raises(Exception):
         HermesOutput(
-            result={}, confidence_score=1.5, tool_calls_succeeded=[],
-            tool_calls_failed=[], reasoning_summary="x", escalation_recommended=False,
-            model_used="test", latency_ms=100, cost_usd=0.0,
+            result={},
+            confidence_score=1.5,
+            tool_calls_succeeded=[],
+            tool_calls_failed=[],
+            reasoning_summary="x",
+            escalation_recommended=False,
+            model_used="test",
+            latency_ms=100,
+            cost_usd=0.0,
         )
 
 
@@ -109,11 +117,15 @@ def test_evidence_bundle_has_id_and_r2_key():
         marketplace="etsy",
         approval_chain=[],
         asset_hashes={"https://r2/img.png": "sha256abc"},
-        policy_decision=PolicyDecision(decision="pass", rationale="ok", checked_rules=["rule1"]),
+        policy_decision=PolicyDecision(
+            decision="pass", rationale="ok", checked_rules=["rule1"]
+        ),
         hermes_audit_refs=["audit-001"],
         timestamps=BundleTimestamps(
-            concept_created=now(), design_rendered=now(),
-            approved=now(), published=now(),
+            concept_created=now(),
+            design_rendered=now(),
+            approved=now(),
+            published=now(),
         ),
         bundle_hash="sha256bundle",
         r2_key="cf-r2://evidence/s1/bundle1.json",

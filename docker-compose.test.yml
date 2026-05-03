@@ -1,0 +1,51 @@
+services:
+  test-runner:
+    build:
+      context: .
+    command:
+      - uv
+      - run
+      - pytest
+      - tests/
+      - -v
+      - --tb=short
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod
+      - REDIS_URL=redis://redis:6379/0
+      - SQS_QUEUE_URL=http://elasticmq:9324/000000000000/concept_ingest.fifo
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=local
+      - AWS_SECRET_ACCESS_KEY=local
+      - ANTHROPIC_API_KEY=test-placeholder
+      - OPENAI_API_KEY=test-placeholder
+      - STORE_ID=test-store
+      - INTERNAL_API_TOKEN=test-token
+      - APPROVAL_API_URL=http://localhost:8000
+      - TEST_MODE=true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      elasticmq:
+        condition: service_started
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=pod
+      - POSTGRES_PASSWORD=pod
+      - POSTGRES_DB=pod
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pod -d pod"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+
+  elasticmq:
+    image: softwaremill/elasticmq-native:1.6.12

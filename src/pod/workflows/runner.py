@@ -34,7 +34,9 @@ async def ready(graph=Depends(get_workflow_graph)) -> JSONResponse:
         {
             "workflow_graph": {
                 "status": "ok" if hasattr(graph, "ainvoke") else "error",
-                "message": "graph compiled" if hasattr(graph, "ainvoke") else "graph missing ainvoke",
+                "message": "graph compiled"
+                if hasattr(graph, "ainvoke")
+                else "graph missing ainvoke",
             }
         }
     )

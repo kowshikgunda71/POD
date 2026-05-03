@@ -20,7 +20,9 @@ def poll_once(queue_url: str, handler, max_messages: int = 10) -> int:
     messages = response.get("Messages", [])
     processed = 0
     for raw in messages:
-        receive_count = int(raw.get("Attributes", {}).get("ApproximateReceiveCount", "1"))
+        receive_count = int(
+            raw.get("Attributes", {}).get("ApproximateReceiveCount", "1")
+        )
         receipt = raw.get("ReceiptHandle")
 
         if receive_count >= _DLQ_WARN_THRESHOLD:

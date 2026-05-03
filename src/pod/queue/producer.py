@@ -14,6 +14,10 @@ def enqueue(msg: QueueMessage, queue_url: str) -> str:
         MessageGroupId=msg.queue_name,
     )
     msg_id = response["MessageId"]
-    log.info("queue.enqueued", message_id=msg.message_id, queue=msg.queue_name,
-             sqs_message_id=msg_id)
+    log.info(
+        "queue.enqueued",
+        message_id=msg.message_id,
+        queue=msg.queue_name,
+        sqs_message_id=msg_id,
+    )
     return msg_id

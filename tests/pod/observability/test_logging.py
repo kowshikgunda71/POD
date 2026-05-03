@@ -22,7 +22,9 @@ def _app() -> FastAPI:
 
 @pytest.mark.asyncio
 async def test_request_logging_preserves_request_id(capsys):
-    async with AsyncClient(transport=ASGITransport(app=_app()), base_url="http://test") as client:
+    async with AsyncClient(
+        transport=ASGITransport(app=_app()), base_url="http://test"
+    ) as client:
         response = await client.get("/ok", headers={REQUEST_ID_HEADER: "req-test-1"})
 
     assert response.status_code == 200

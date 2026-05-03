@@ -1,0 +1,110 @@
+name: Deploy to M5 Ultra
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "Force rebuild without Docker layer cache"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, pod-local]
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: "latest"
+
+      - name: Install dependencies
+        run: uv sync --frozen --dev
+
+      - name: Write .env
+        run: |
+          cat > .env << 'ENVEOF'
+          ANTHROPIC_API_KEY=${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
+          INTERNAL_API_TOKEN=${{ secrets.INTERNAL_API_TOKEN }}
+          STORE_ID=${{ secrets.STORE_ID }}
+          TELEGRAM_BOT_TOKEN=${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID=${{ secrets.TELEGRAM_CHAT_ID }}
+          DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod
+          REDIS_URL=redis://redis:6379/0
+          SQS_QUEUE_URL=http://elasticmq:9324/000000000000/concept_ingest.fifo
+          AWS_REGION=us-east-1
+          AWS_ACCESS_KEY_ID=local
+          AWS_SECRET_ACCESS_KEY=local
+          ENVEOF
+
+      - name: Build containers
+        run: |
+          if [ "${{ inputs.force_rebuild }}" = "true" ]; then
+            docker compose build --no-cache
+          else
+            docker compose build
+          fi
+
+      - name: Start infra services
+        run: docker compose up -d postgres redis elasticmq
+
+      - name: Wait for Postgres to be healthy
+        run: |
+          for attempt in $(seq 1 20); do
+            if docker compose exec -T postgres pg_isready -U pod -d pod; then
+              exit 0
+            fi
+            echo "Waiting for postgres... (${attempt}/20)"
+            sleep 3
+          done
+          echo "Postgres did not become healthy in time"
+          docker compose ps postgres
+          exit 1
+
+      - name: Run migrations
+        run: uv run alembic upgrade head
+
+      - name: Start app services
+        run: docker compose up -d
+
+      - name: Health check all services
+        run: |
+          for port in 8000 8001 8002; do
+            service_ok=false
+            echo "Checking :${port}/ready..."
+            for attempt in $(seq 1 12); do
+              if curl -sf "http://localhost:${port}/ready"; then
+                echo ":${port} OK"
+                service_ok=true
+                break
+              fi
+              echo "Waiting for :${port}... (${attempt}/12)"
+              sleep 5
+            done
+            if [ "${service_ok}" != "true" ]; then
+              echo ":${port}/ready did not become healthy in time"
+              docker compose ps
+              exit 1
+            fi
+          done
+
+      - name: Notify Telegram success
+        if: success()
+        run: |
+          curl -s -X POST \
+            "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
+            -d "chat_id=${{ secrets.TELEGRAM_CHAT_ID }}" \
+            -d "text=POD deployed - $(git rev-parse --short HEAD)"
+
+      - name: Notify Telegram failure
+        if: failure()
+        run: |
+          curl -s -X POST \
+            "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
+            -d "chat_id=${{ secrets.TELEGRAM_CHAT_ID }}" \
+            -d "text=POD deploy FAILED - $(git rev-parse --short HEAD) - check GitHub Actions"

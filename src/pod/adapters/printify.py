@@ -16,9 +16,14 @@ class PrintifyClient:
             timeout=30.0,
         )
 
-    async def create_product(self, title: str, blueprint_id: int,
-                              print_provider_id: int, variants: list[dict],
-                              print_areas: list[dict]) -> dict:
+    async def create_product(
+        self,
+        title: str,
+        blueprint_id: int,
+        print_provider_id: int,
+        variants: list[dict],
+        print_areas: list[dict],
+    ) -> dict:
         idempotency_key = str(ULID())
         r = await self._http.post(
             f"/shops/{self._shop_id}/products.json",
@@ -38,7 +43,10 @@ class PrintifyClient:
     async def upload_image(self, file_name: str, contents: bytes) -> dict:
         r = await self._http.post(
             "/uploads/images.json",
-            json={"file_name": file_name, "contents": base64.b64encode(contents).decode()},
+            json={
+                "file_name": file_name,
+                "contents": base64.b64encode(contents).decode(),
+            },
         )
         r.raise_for_status()
         return r.json()
@@ -46,8 +54,13 @@ class PrintifyClient:
     async def publish_product(self, product_id: str) -> dict:
         r = await self._http.post(
             f"/shops/{self._shop_id}/products/{product_id}/publish.json",
-            json={"title": True, "description": True, "images": True,
-                  "variants": True, "tags": True},
+            json={
+                "title": True,
+                "description": True,
+                "images": True,
+                "variants": True,
+                "tags": True,
+            },
         )
         r.raise_for_status()
         return r.json()

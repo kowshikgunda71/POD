@@ -219,6 +219,7 @@ async def handle_callback(
 # Operator read endpoints — used by the operator sidecar and approval dashboard
 # ---------------------------------------------------------------------------
 
+
 class OperatorDecideRequest(BaseModel):
     decision: str = Field(pattern="^(approve|reject|block)$")
     decided_by: str = Field(min_length=1)
@@ -233,31 +234,49 @@ async def list_approvals(
     if db_session is None:
         return {"pending_approvals": [], "total": 0}
 
-    rows = (await db_session.execute(
-        select(approvals)
-        .where(approvals.c.decision.is_(None))
-        .order_by(approvals.c.requested_at.asc())
-        .limit(limit)
-    )).mappings().all()
+    rows = (
+        (
+            await db_session.execute(
+                select(approvals)
+                .where(approvals.c.decision.is_(None))
+                .order_by(approvals.c.requested_at.asc())
+                .limit(limit)
+            )
+        )
+        .mappings()
+        .all()
+    )
 
     items = [dict(r) for r in rows]
     return {"pending_approvals": items, "total": len(items), "store_id": store_id}
 
 
-@app.get("/operator/approvals/{concept_id}", dependencies=[Depends(_require_internal_token)])
+@app.get(
+    "/operator/approvals/{concept_id}", dependencies=[Depends(_require_internal_token)]
+)
 async def get_approval(
     concept_id: str,
     db_session: Any | None = Depends(get_db_session),
 ) -> dict:
     if db_session is None:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable"
+        )
 
-    row = (await db_session.execute(
-        select(approvals).where(approvals.c.concept_id == concept_id)
-    )).mappings().first()
+    row = (
+        (
+            await db_session.execute(
+                select(approvals).where(approvals.c.concept_id == concept_id)
+            )
+        )
+        .mappings()
+        .first()
+    )
 
     if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="approval not found"
+        )
     return dict(row)
 
 
@@ -278,10 +297,18 @@ async def list_listings(
 
     rows = (await db_session.execute(q)).mappings().all()
     items = [dict(r) for r in rows]
-    return {"listings": items, "total": len(items), "store_id": store_id, "state_filter": state}
+    return {
+        "listings": items,
+        "total": len(items),
+        "store_id": store_id,
+        "state_filter": state,
+    }
 
 
-@app.post("/operator/approvals/{concept_id}/decide", dependencies=[Depends(_require_internal_token)])
+@app.post(
+    "/operator/approvals/{concept_id}/decide",
+    dependencies=[Depends(_require_internal_token)],
+)
 async def operator_decide(
     concept_id: str,
     request: OperatorDecideRequest,
@@ -289,7 +316,9 @@ async def operator_decide(
 ) -> dict:
     """Confirm-gated approval decision for the operator sidecar."""
     if db_session is None:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable"
+        )
 
     result = await db_session.execute(
         approvals.update()
@@ -303,11 +332,16 @@ async def operator_decide(
     )
     if getattr(result, "rowcount", None) == 0:
         await _rollback_if_possible(db_session)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                            detail="pending approval not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="pending approval not found"
+        )
     await db_session.commit()
-    log.info("operator.decide", concept_id=concept_id,
-             decision=request.decision, decided_by=request.decided_by)
+    log.info(
+        "operator.decide",
+        concept_id=concept_id,
+        decision=request.decision,
+        decided_by=request.decided_by,
+    )
     return {
         "concept_id": concept_id,
         "decision": request.decision,

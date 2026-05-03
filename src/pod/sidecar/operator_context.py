@@ -13,6 +13,7 @@ Usage:
 Use `python -m pod.sidecar.operator_context --snapshot-only` as the script input
 for Hermes cron jobs: the script gathers facts, Hermes does the reasoning.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -162,7 +163,10 @@ async def build_live_state(store_id: str = _DEFAULT_STORE_ID) -> str:
         ("cost_summary", {"period": "week"}),
         ("audit_tail", {"limit": 5}),
         ("runbook_list", {}),
-        ("concept_list", {"store_id": store_id, "state": "approval_requested", "limit": 10}),
+        (
+            "concept_list",
+            {"store_id": store_id, "state": "approval_requested", "limit": 10},
+        ),
         ("model_cutover_checklist", {"target_runtime": "local-apple-silicon"}),
         ("security_self_check", {"scope": "standard"}),
         ("self_healing_plan", {"scope": "standard", "include_commands": False}),
@@ -185,7 +189,9 @@ async def build_live_state(store_id: str = _DEFAULT_STORE_ID) -> str:
     )
 
 
-async def generate_context(live_state: str | None = None, store_id: str = _DEFAULT_STORE_ID) -> str:
+async def generate_context(
+    live_state: str | None = None, store_id: str = _DEFAULT_STORE_ID
+) -> str:
     """Generate a fresh context.md string for Hermes Agent."""
     if live_state is None:
         live_state = await build_live_state(store_id=store_id)
@@ -196,9 +202,16 @@ async def generate_context(live_state: str | None = None, store_id: str = _DEFAU
     )
 
 
-async def write_context_file(path: Path | None = None, store_id: str = _DEFAULT_STORE_ID) -> Path:
+async def write_context_file(
+    path: Path | None = None, store_id: str = _DEFAULT_STORE_ID
+) -> Path:
     """Generate and write context.md to disk for Hermes Agent to read."""
-    target = path or Path(__file__).parent.parent.parent.parent / "hermes-agent-config" / "context.md"
+    target = (
+        path
+        or Path(__file__).parent.parent.parent.parent
+        / "hermes-agent-config"
+        / "context.md"
+    )
     target.parent.mkdir(parents=True, exist_ok=True)
     content = await generate_context(store_id=store_id)
     target.write_text(content)
@@ -206,10 +219,16 @@ async def write_context_file(path: Path | None = None, store_id: str = _DEFAULT_
 
 
 async def _main() -> None:
-    parser = argparse.ArgumentParser(description="Generate POD Hermes Agent context or live snapshot.")
+    parser = argparse.ArgumentParser(
+        description="Generate POD Hermes Agent context or live snapshot."
+    )
     parser.add_argument("--store-id", default=_DEFAULT_STORE_ID)
     parser.add_argument("--path", type=Path, default=None)
-    parser.add_argument("--stdout", action="store_true", help="Print the full context instead of writing it.")
+    parser.add_argument(
+        "--stdout",
+        action="store_true",
+        help="Print the full context instead of writing it.",
+    )
     parser.add_argument(
         "--snapshot-only",
         action="store_true",

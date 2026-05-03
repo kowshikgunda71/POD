@@ -4,6 +4,7 @@ Shared operator tool catalog and handlers.
 Both the MCP server and in-process Hermes operator_concierge use this module so
 tool schemas and development-safe handlers cannot drift apart.
 """
+
 from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
@@ -57,7 +58,9 @@ OPERATOR_MCP_TOOLS: list[dict[str, Any]] = [
         "description": "Get today and this-week API cost vs budget",
         "inputSchema": {
             "type": "object",
-            "properties": {"period": {"type": "string", "enum": ["today", "week", "month"]}},
+            "properties": {
+                "period": {"type": "string", "enum": ["today", "week", "month"]}
+            },
             "required": ["period"],
         },
     },
@@ -150,12 +153,18 @@ async def _handle_system_health(args: dict) -> dict:
 
 
 async def _handle_queue_stats(args: dict) -> dict:
-    return {"queue": args.get("queue_name", "default"), "pending": 0, "processing": 0, "dlq": 0}
+    return {
+        "queue": args.get("queue_name", "default"),
+        "pending": 0,
+        "processing": 0,
+        "dlq": 0,
+    }
 
 
 def _operator_api_headers() -> dict[str, str]:
     try:
         from pod.config import Settings
+
         return {"X-Token": Settings().internal_api_token}
     except Exception:
         return {}
@@ -164,6 +173,7 @@ def _operator_api_headers() -> dict[str, str]:
 def _operator_api_base() -> str:
     try:
         from pod.config import Settings
+
         return Settings().approval_api_url
     except Exception:
         return "http://localhost:8000"
@@ -182,7 +192,12 @@ async def _handle_approval_list(args: dict) -> dict:
             resp.raise_for_status()
             return resp.json()
     except Exception:
-        return {"pending_approvals": [], "total": 0, "oldest_age_hours": 0, "store_id": store_id}
+        return {
+            "pending_approvals": [],
+            "total": 0,
+            "oldest_age_hours": 0,
+            "store_id": store_id,
+        }
 
 
 async def _handle_approval_lookup(args: dict) -> dict:
@@ -226,12 +241,28 @@ async def _handle_audit_tail(_args: dict) -> dict:
 async def _handle_runbook_list(_args: dict) -> dict:
     return {
         "runbooks": [
-            {"id": "RB-01", "title": "Queue Stall Recovery", "trigger": "oldest_msg_age > 4h"},
-            {"id": "RB-02", "title": "Hermes Fallback Activation", "trigger": "primary_unhealthy"},
+            {
+                "id": "RB-01",
+                "title": "Queue Stall Recovery",
+                "trigger": "oldest_msg_age > 4h",
+            },
+            {
+                "id": "RB-02",
+                "title": "Hermes Fallback Activation",
+                "trigger": "primary_unhealthy",
+            },
             {"id": "RB-03", "title": "Etsy Rate Limit Backoff", "trigger": "etsy_429"},
-            {"id": "RB-04", "title": "Printify Timeout Recovery", "trigger": "printify_timeout"},
+            {
+                "id": "RB-04",
+                "title": "Printify Timeout Recovery",
+                "trigger": "printify_timeout",
+            },
             {"id": "RB-05", "title": "R2 Upload Failure", "trigger": "r2_upload_error"},
-            {"id": "RB-06", "title": "Telegram Bot Down", "trigger": "telegram_bot_unhealthy"},
+            {
+                "id": "RB-06",
+                "title": "Telegram Bot Down",
+                "trigger": "telegram_bot_unhealthy",
+            },
         ]
     }
 
@@ -252,8 +283,12 @@ async def _handle_concept_list(args: dict) -> dict:
             )
             resp.raise_for_status()
             data = resp.json()
-            return {"concepts": data.get("listings", []), "total": data.get("total", 0),
-                    "state": state, "store_id": store_id}
+            return {
+                "concepts": data.get("listings", []),
+                "total": data.get("total", 0),
+                "state": state,
+                "store_id": store_id,
+            }
     except Exception:
         return {"concepts": [], "total": 0, "state": state, "store_id": store_id}
 

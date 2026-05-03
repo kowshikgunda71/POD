@@ -131,12 +131,17 @@ def _check_mcp_config() -> list[Finding]:
                 check="mcp_wrappers_disabled",
                 severity="warning",
                 summary="MCP resource/prompt wrapper tools should stay disabled for POD sidecar.",
-                evidence={"resources_false": "resources: false" in config, "prompts_false": "prompts: false" in config},
+                evidence={
+                    "resources_false": "resources: false" in config,
+                    "prompts_false": "prompts: false" in config,
+                },
                 requires_human_confirmation=True,
             )
         )
 
-    missing_tools = sorted(tool for tool in MCP_REQUIRED_TOOLS if f"- {tool}" not in config)
+    missing_tools = sorted(
+        tool for tool in MCP_REQUIRED_TOOLS if f"- {tool}" not in config
+    )
     if missing_tools:
         findings.append(
             Finding(
@@ -148,7 +153,9 @@ def _check_mcp_config() -> list[Finding]:
             )
         )
 
-    exposed_forbidden = sorted(tool for tool in MCP_FORBIDDEN_TOOLS if f"- {tool}" in config)
+    exposed_forbidden = sorted(
+        tool for tool in MCP_FORBIDDEN_TOOLS if f"- {tool}" in config
+    )
     if exposed_forbidden:
         findings.append(
             Finding(
@@ -225,7 +232,9 @@ async def security_self_check(scope: str = "standard") -> dict[str, Any]:
         "scope": scope,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "findings": [finding.as_dict() for finding in findings],
-        "summary": "No security sentinel findings." if not findings else f"{len(findings)} finding(s) need attention.",
+        "summary": "No security sentinel findings."
+        if not findings
+        else f"{len(findings)} finding(s) need attention.",
     }
 
 
@@ -260,14 +269,20 @@ def _base_healing_actions(include_commands: bool) -> list[dict[str, Any]]:
         },
     ]
     if include_commands:
-        actions[0]["command"] = "uv run python -m pod.sidecar.operator_context --store-id store-1"
+        actions[0]["command"] = (
+            "uv run python -m pod.sidecar.operator_context --store-id store-1"
+        )
         actions[1]["command"] = "uv run pytest -q"
         actions[2]["command"] = "Run /reload-mcp inside Hermes Agent"
-        actions[3]["command"] = "Rotate credentials in the secret store, then restart affected services"
+        actions[3]["command"] = (
+            "Rotate credentials in the secret store, then restart affected services"
+        )
     return actions
 
 
-async def self_healing_plan(scope: str = "standard", include_commands: bool = True) -> dict[str, Any]:
+async def self_healing_plan(
+    scope: str = "standard", include_commands: bool = True
+) -> dict[str, Any]:
     check = await security_self_check(scope=scope)
     actions = _base_healing_actions(include_commands=include_commands)
     return {
@@ -275,13 +290,17 @@ async def self_healing_plan(scope: str = "standard", include_commands: bool = Tr
         "scope": scope,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "findings": check["findings"],
-        "safe_auto_actions": [action for action in actions if action.get("safe_auto_apply")],
+        "safe_auto_actions": [
+            action for action in actions if action.get("safe_auto_apply")
+        ],
         "manual_confirmation_required": [
             action for action in actions if action.get("requires_human_confirmation")
         ],
         "verification_actions": [
-            action for action in actions
-            if not action.get("safe_auto_apply") and not action.get("requires_human_confirmation")
+            action
+            for action in actions
+            if not action.get("safe_auto_apply")
+            and not action.get("requires_human_confirmation")
         ],
         "requires_human_confirmation": any(
             finding.get("requires_human_confirmation") for finding in check["findings"]
@@ -307,5 +326,9 @@ def run_security_self_check(scope: str = "standard") -> dict[str, Any]:
     return asyncio.run(security_self_check(scope=scope))
 
 
-def run_self_healing_plan(scope: str = "standard", include_commands: bool = True) -> dict[str, Any]:
-    return asyncio.run(self_healing_plan(scope=scope, include_commands=include_commands))
+def run_self_healing_plan(
+    scope: str = "standard", include_commands: bool = True
+) -> dict[str, Any]:
+    return asyncio.run(
+        self_healing_plan(scope=scope, include_commands=include_commands)
+    )

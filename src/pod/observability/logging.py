@@ -33,7 +33,9 @@ def _request_id_from_headers(request: Request) -> str:
     return request.headers.get(REQUEST_ID_HEADER) or str(uuid.uuid4())
 
 
-def install_request_logging(app: FastAPI, *, service_name: str, level: str = "INFO") -> None:
+def install_request_logging(
+    app: FastAPI, *, service_name: str, level: str = "INFO"
+) -> None:
     """Install JSON request/exception logging for a FastAPI application."""
     configure_logging(level=level)
     log = structlog.get_logger()

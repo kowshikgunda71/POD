@@ -15,13 +15,18 @@ class CanvaClient:
         )
 
     async def create_design(self, asset_id: str, title: str) -> dict:
-        r = await self._http.post("/designs", json={"asset_id": asset_id, "title": title})
+        r = await self._http.post(
+            "/designs", json={"asset_id": asset_id, "title": title}
+        )
         r.raise_for_status()
         return r.json()
 
-    async def export_design(self, design_id: str, format: str = "PNG",
-                             poll_timeout_s: int = 60) -> dict:
-        r = await self._http.post(f"/designs/{design_id}/exports", json={"format": format})
+    async def export_design(
+        self, design_id: str, format: str = "PNG", poll_timeout_s: int = 60
+    ) -> dict:
+        r = await self._http.post(
+            f"/designs/{design_id}/exports", json={"format": format}
+        )
         r.raise_for_status()
         export_id = r.json()["job"]["id"]
 
@@ -35,7 +40,9 @@ class CanvaClient:
                 return job
             await asyncio.sleep(2)
 
-        raise TimeoutError(f"Canva export {export_id} timed out after {poll_timeout_s}s")
+        raise TimeoutError(
+            f"Canva export {export_id} timed out after {poll_timeout_s}s"
+        )
 
     async def get_brand_templates(self) -> dict:
         r = await self._http.get("/brand-templates")

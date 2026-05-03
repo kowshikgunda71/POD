@@ -24,8 +24,9 @@ class EtsyClient:
         r.raise_for_status()
         return r.json()
 
-    async def create_listing(self, title: str, description: str, price: float,
-                              quantity: int, tags: list[str]) -> dict:
+    async def create_listing(
+        self, title: str, description: str, price: float, quantity: int, tags: list[str]
+    ) -> dict:
         idempotency_key = str(ULID())
         r = await self._http.post(
             f"/application/shops/{self._shop_id}/listings",
@@ -43,8 +44,11 @@ class EtsyClient:
             },
         )
         r.raise_for_status()
-        log.info("etsy.listing.created", listing_id=r.json().get("listing_id"),
-                 idempotency_key=idempotency_key)
+        log.info(
+            "etsy.listing.created",
+            listing_id=r.json().get("listing_id"),
+            idempotency_key=idempotency_key,
+        )
         return r.json()
 
     async def verify_inventory(self, listing_id: int) -> dict:

@@ -37,6 +37,4 @@ class EvidenceBundle(BaseModel):
     timestamps: BundleTimestamps
     bundle_hash: str
     r2_key: str
-    created_at: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc)
-    )
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

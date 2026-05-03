@@ -3,7 +3,10 @@ import httpx
 import structlog
 from datetime import datetime, timezone
 from pod.contracts.evidence import (
-    EvidenceBundle, ApprovalRecord, PolicyDecision, BundleTimestamps,
+    EvidenceBundle,
+    ApprovalRecord,
+    PolicyDecision,
+    BundleTimestamps,
 )
 
 log = structlog.get_logger()
@@ -47,9 +50,11 @@ async def build_bundle(
     )
 
     canonical = bundle.model_dump_json(exclude={"bundle_hash"})
-    bundle = bundle.model_copy(update={
-        "bundle_hash": hashlib.sha256(canonical.encode()).hexdigest()
-    })
+    bundle = bundle.model_copy(
+        update={"bundle_hash": hashlib.sha256(canonical.encode()).hexdigest()}
+    )
 
-    log.info("evidence.bundle.built", concept_id=concept_id, bundle_hash=bundle.bundle_hash)
+    log.info(
+        "evidence.bundle.built", concept_id=concept_id, bundle_hash=bundle.bundle_hash
+    )
     return bundle

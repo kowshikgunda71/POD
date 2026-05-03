@@ -23,6 +23,7 @@ async def _node_db() -> AsyncIterator:
     """Yield an async DB session, or None when config/DB is unavailable."""
     try:
         from pod.config import Settings
+
         settings = Settings()
     except Exception:
         yield None
@@ -62,7 +63,9 @@ def _correlation_id(state: ListingState) -> str:
     return state.get("correlation_id") or state["concept_id"]
 
 
-def _append_hermes_run(state: ListingState, node: str, output: HermesOutput) -> list[dict]:
+def _append_hermes_run(
+    state: ListingState, node: str, output: HermesOutput
+) -> list[dict]:
     return [
         *state.get("hermes_runs", []),
         {
@@ -129,11 +132,18 @@ async def research_node(state: ListingState) -> ListingState:
                 ),
                 store_id=state["store_id"],
                 correlation_id=_correlation_id(state),
-                skill_refs=["concept_researcher", "llm_wiki_researcher", "web_researcher", "structured_output_enforcer"],
+                skill_refs=[
+                    "concept_researcher",
+                    "llm_wiki_researcher",
+                    "web_researcher",
+                    "structured_output_enforcer",
+                ],
             ),
             audit_conn=session,
         )
-        new_state = _next_state_after_hermes(state, "research", output, "concept_data", "research_complete")
+        new_state = _next_state_after_hermes(
+            state, "research", output, "concept_data", "research_complete"
+        )
         await _persist_listing(new_state, session)
     return new_state
 
@@ -156,7 +166,9 @@ async def design_brief_node(state: ListingState) -> ListingState:
             ),
             audit_conn=session,
         )
-        new_state = _next_state_after_hermes(state, "design_brief", output, "design_spec", "design_spec_ready")
+        new_state = _next_state_after_hermes(
+            state, "design_brief", output, "design_spec", "design_spec_ready"
+        )
         await _persist_listing(new_state, session)
     return new_state
 
@@ -188,7 +200,9 @@ async def seo_node(state: ListingState) -> ListingState:
             ),
             audit_conn=session,
         )
-        new_state = _next_state_after_hermes(state, "seo", output, "seo_data", "seo_complete")
+        new_state = _next_state_after_hermes(
+            state, "seo", output, "seo_data", "seo_complete"
+        )
         await _persist_listing(new_state, session)
     return new_state
 
@@ -204,15 +218,22 @@ async def policy_node(state: ListingState) -> ListingState:
     concept_data = state.get("concept_data") or {}
     design_spec = state.get("design_spec") or {}
 
-    content = " ".join(filter(None, [
-        str(concept_data.get("title", "")),
-        str(concept_data.get("description", "")),
-        str(design_spec.get("product_type", "")),
-    ]))
+    content = " ".join(
+        filter(
+            None,
+            [
+                str(concept_data.get("title", "")),
+                str(concept_data.get("description", "")),
+                str(design_spec.get("product_type", "")),
+            ],
+        )
+    )
     tags = concept_data.get("tags", []) + design_spec.get("tags", [])
 
     result = check_policy(content, tags)
-    log.info("workflow.policy", decision=result.decision, concept_id=state.get("concept_id"))
+    log.info(
+        "workflow.policy", decision=result.decision, concept_id=state.get("concept_id")
+    )
 
     new_state: ListingState = {
         **state,
@@ -234,6 +255,7 @@ async def approval_node(state: ListingState) -> ListingState:
 
     try:
         from pod.config import Settings
+
         settings = Settings()
         if settings.telegram_chat_id and settings.approval_api_url:
             async with httpx.AsyncClient(timeout=10.0) as client:
@@ -242,8 +264,11 @@ async def approval_node(state: ListingState) -> ListingState:
                     json={
                         "chat_id": settings.telegram_chat_id,
                         "concept_id": state["concept_id"],
-                        "design_preview_url": state.get("rendered_asset_url") or "pending",
-                        "design_version_id": (state.get("design_spec") or {}).get("template_id"),
+                        "design_preview_url": state.get("rendered_asset_url")
+                        or "pending",
+                        "design_version_id": (state.get("design_spec") or {}).get(
+                            "template_id"
+                        ),
                     },
                     headers={"X-Token": settings.internal_api_token},
                     timeout=10.0,
@@ -251,8 +276,11 @@ async def approval_node(state: ListingState) -> ListingState:
                 resp.raise_for_status()
                 approval_id = resp.json().get("approval_id", approval_id)
     except Exception as exc:
-        log.warning("workflow.approval.send_skipped", error=str(exc),
-                    concept_id=state.get("concept_id"))
+        log.warning(
+            "workflow.approval.send_skipped",
+            error=str(exc),
+            concept_id=state.get("concept_id"),
+        )
 
     new_state: ListingState = {
         **state,
@@ -294,10 +322,17 @@ async def publish_node(state: ListingState) -> ListingState:
             ),
         )
         evidence_bundle_id = bundle.evidence_bundle_id
-        log.info("workflow.evidence.built", bundle_hash=bundle.bundle_hash,
-                 concept_id=state.get("concept_id"))
+        log.info(
+            "workflow.evidence.built",
+            bundle_hash=bundle.bundle_hash,
+            concept_id=state.get("concept_id"),
+        )
     except Exception as exc:
-        log.error("workflow.evidence.failed", error=str(exc), concept_id=state.get("concept_id"))
+        log.error(
+            "workflow.evidence.failed",
+            error=str(exc),
+            concept_id=state.get("concept_id"),
+        )
         evidence_bundle_id = None
 
     new_state: ListingState = {
@@ -330,7 +365,11 @@ async def audit_node(state: ListingState) -> ListingState:
                 ),
                 store_id=state["store_id"],
                 correlation_id=_correlation_id(state),
-                skill_refs=["listing_quality_auditor", "structured_output_enforcer", "trademark_screener"],
+                skill_refs=[
+                    "listing_quality_auditor",
+                    "structured_output_enforcer",
+                    "trademark_screener",
+                ],
             ),
             audit_conn=session,
         )

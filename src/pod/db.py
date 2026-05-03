@@ -1,13 +1,23 @@
 from sqlalchemy import (
-    MetaData, Table, Column, String, Float, Integer,
-    Boolean, DateTime, JSON, func,
+    MetaData,
+    Table,
+    Column,
+    String,
+    Float,
+    Integer,
+    Boolean,
+    DateTime,
+    JSON,
+    func,
 )
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 metadata = MetaData()
 
-listings = Table("listings", metadata,
+listings = Table(
+    "listings",
+    metadata,
     Column("listing_id", String, primary_key=True),
     Column("concept_id", String, nullable=False, index=True),
     Column("store_id", String, nullable=False),
@@ -17,7 +27,9 @@ listings = Table("listings", metadata,
     Column("metadata", JSON, default={}),
 )
 
-hermes_tool_calls = Table("hermes_tool_calls", metadata,
+hermes_tool_calls = Table(
+    "hermes_tool_calls",
+    metadata,
     Column("audit_id", String, primary_key=True),
     Column("correlation_id", String, nullable=False, index=True),
     Column("role", String, nullable=False),
@@ -38,7 +50,9 @@ hermes_tool_calls = Table("hermes_tool_calls", metadata,
     Column("reasoning_summary_hash", String, nullable=False),
 )
 
-evidence_bundles = Table("evidence_bundles", metadata,
+evidence_bundles = Table(
+    "evidence_bundles",
+    metadata,
     Column("evidence_bundle_id", String, primary_key=True),
     Column("concept_id", String, nullable=False, index=True),
     Column("store_id", String, nullable=False),
@@ -50,7 +64,9 @@ evidence_bundles = Table("evidence_bundles", metadata,
     Column("payload", JSON, nullable=False),
 )
 
-approvals = Table("approvals", metadata,
+approvals = Table(
+    "approvals",
+    metadata,
     Column("approval_id", String, primary_key=True),
     Column("concept_id", String, nullable=False, index=True),
     Column("design_version_id", String, nullable=False),
