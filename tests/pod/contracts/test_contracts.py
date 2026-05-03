@@ -1,7 +1,6 @@
 import pytest
 from datetime import datetime, timezone
 from pod.contracts.hermes import HermesInput, HermesOutput
-from pod.contracts.design import DesignSpec, Canvas, Layer, SpecMetadata
 from pod.contracts.queue import QueueMessage
 from pod.contracts.audit import HermesAuditRow
 from pod.contracts.evidence import EvidenceBundle, PolicyDecision, BundleTimestamps

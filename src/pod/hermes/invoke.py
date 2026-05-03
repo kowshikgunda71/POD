@@ -45,7 +45,6 @@ _ROLE_MODELS: dict[str, tuple[str, str]] = {
     "security_sentinel":       ("orchestrator-primary", "orchestrator-fallback"),
     "research_coordinator":    ("researcher-primary",   "researcher-fallback"),
     "concept_batch_scorer":    ("researcher-primary",   "researcher-fallback"),
-    "listing_quality_auditor": ("orchestrator-primary", "orchestrator-fallback"),
     "design_brief_normalizer": ("worker-design",        "orchestrator-fallback"),
     "seo_pre_processor":       ("worker-seo",           "orchestrator-fallback"),
     "queue_triage":            ("worker-ops",           "orchestrator-fallback"),
