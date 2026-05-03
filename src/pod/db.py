@@ -70,6 +70,7 @@ approvals = Table(
     Column("approval_id", String, primary_key=True),
     Column("concept_id", String, nullable=False, index=True),
     Column("design_version_id", String, nullable=False),
+    Column("thread_id", String),
     Column("decision", String),
     Column("decided_by", String),
     Column("requested_at", DateTime(timezone=True), server_default=func.now()),

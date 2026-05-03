@@ -1,5 +1,6 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
+from unittest.mock import AsyncMock
 
 from pod.contracts.hermes import HermesOutput
 from pod.hermes.api import app, get_settings
@@ -10,6 +11,7 @@ class FakeSettings:
     internal_api_token = "test-token"
     openai_api_key = "openai-token"
     anthropic_api_key = "anthropic-token"
+    database_url = "postgresql+asyncpg://pod:pod@localhost:5432/pod"
 
 
 def _output() -> HermesOutput:
@@ -91,7 +93,12 @@ async def test_hermes_health_returns_ok():
 
 
 @pytest.mark.asyncio
-async def test_hermes_ready_reports_model_provider_configuration():
+async def test_hermes_ready_reports_model_provider_configuration(mocker):
+    mocker.patch(
+        "pod.hermes.api.check_database",
+        new=AsyncMock(return_value={"status": "ok"}),
+    )
+
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -101,11 +108,29 @@ async def test_hermes_ready_reports_model_provider_configuration():
     assert response.json() == {
         "status": "ready",
         "checks": {
+            "database": {"status": "ok"},
             "openai_api_key": {"status": "ok"},
             "anthropic_api_key": {"status": "ok"},
             "internal_api_token": {"status": "ok"},
         },
     }
+
+
+@pytest.mark.asyncio
+async def test_hermes_ready_reports_not_ready_when_database_is_down(mocker):
+    mocker.patch(
+        "pod.hermes.api.check_database",
+        new=AsyncMock(return_value={"status": "error", "message": "db down"}),
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "not_ready"
+    assert response.json()["checks"]["database"]["status"] == "error"
 
 
 @pytest.mark.asyncio

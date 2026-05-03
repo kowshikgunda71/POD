@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -23,6 +24,7 @@ log = structlog.get_logger()
 class ApprovalSendRequest(BaseModel):
     chat_id: int
     concept_id: str = Field(min_length=1)
+    thread_id: str = ""
     design_preview_url: str = Field(min_length=1)
     design_version_id: str | None = None
 
@@ -79,11 +81,13 @@ def _approval_request_statement(
     approval_id: str,
     concept_id: str,
     design_version_id: str,
+    thread_id: str = "",
 ):
     statement = pg_insert(approvals).values(
         approval_id=approval_id,
         concept_id=concept_id,
         design_version_id=design_version_id,
+        thread_id=thread_id,
         decision=None,
         decided_by=None,
     )
@@ -92,6 +96,7 @@ def _approval_request_statement(
         set_={
             "concept_id": concept_id,
             "design_version_id": design_version_id,
+            "thread_id": thread_id,
             "decision": None,
             "decided_by": None,
             "decided_at": None,
@@ -103,6 +108,20 @@ async def _rollback_if_possible(db_session: Any) -> None:
     rollback = getattr(db_session, "rollback", None)
     if rollback is not None:
         await rollback()
+
+
+async def _get_thread_id_for_concept(concept_id: str, db_session: Any | None) -> str:
+    if db_session is None:
+        return ""
+
+    result = await db_session.execute(
+        select(approvals.c.thread_id).where(approvals.c.concept_id == concept_id)
+    )
+    mappings = getattr(result, "mappings", None)
+    if mappings is None:
+        return ""
+    row = mappings().first()
+    return (row or {}).get("thread_id") or ""
 
 
 @app.get("/health")
@@ -135,6 +154,7 @@ async def send_approval(
                     approval_id=_approval_id(request.concept_id),
                     concept_id=request.concept_id,
                     design_version_id=request.design_version_id or request.concept_id,
+                    thread_id=request.thread_id,
                 )
             )
             await db_session.commit()
@@ -165,6 +185,7 @@ async def send_approval(
 @app.post("/approvals/callback", dependencies=[Depends(_require_internal_token)])
 async def handle_callback(
     request: ApprovalCallbackRequest,
+    settings: Settings = Depends(get_settings),
     db_session: Any | None = Depends(get_db_session),
 ) -> dict[str, str]:
     try:
@@ -176,8 +197,10 @@ async def handle_callback(
             detail="callback data must be one of approve|reject|block|queue:<concept_id>",
         ) from exc
 
+    thread_id = ""
     if db_session is not None:
         try:
+            thread_id = await _get_thread_id_for_concept(concept_id, db_session)
             result = await db_session.execute(
                 approvals.update()
                 .where(approvals.c.approval_id == _approval_id(concept_id))
@@ -205,6 +228,23 @@ async def handle_callback(
                 error_type=type(exc).__name__,
             )
             raise
+
+    if decision in {"approve", "reject", "block"} and thread_id:
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.post(
+                    f"{settings.workflow_runner_api_url}/workflows/listing/resume",
+                    json={"thread_id": thread_id, "decision": decision},
+                    headers={"X-Token": settings.internal_api_token},
+                )
+                response.raise_for_status()
+        except Exception as exc:
+            log.warning(
+                "approval.callback.resume_failed",
+                thread_id=thread_id,
+                decision=decision,
+                error=str(exc),
+            )
 
     return {
         "approval_id": _approval_id(concept_id),

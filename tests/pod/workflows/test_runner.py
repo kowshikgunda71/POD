@@ -1,25 +1,42 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
+from unittest.mock import AsyncMock
 
-from pod.workflows.runner import app, get_workflow_graph
+from pod.workflows.runner import app, get_settings, get_workflow_graph
+
+
+class FakeSettings:
+    database_url = "postgresql+asyncpg://pod:pod@localhost:5432/pod"
 
 
 class FakeGraph:
     def __init__(self):
         self.inputs = []
+        self.configs = []
+        self.state_updates = []
 
-    async def ainvoke(self, state: dict) -> dict:
+    async def ainvoke(self, state, config=None) -> dict:
         self.inputs.append(state)
+        self.configs.append(config)
+        if not isinstance(state, dict):
+            return {"concept_id": "concept-1", "current_state": "published"}
         return {
             **state,
             "current_state": "approval_requested",
             "approval_id": "approval:concept-1",
         }
 
+    async def aupdate_state(self, config, values, as_node=None):
+        self.state_updates.append(
+            {"config": config, "values": values, "as_node": as_node}
+        )
+        return config
+
 
 @pytest.fixture
 def fake_graph():
     graph = FakeGraph()
+    app.dependency_overrides[get_settings] = lambda: FakeSettings()
     app.dependency_overrides[get_workflow_graph] = lambda: graph
     yield graph
     app.dependency_overrides.clear()
@@ -41,21 +58,23 @@ async def test_start_listing_workflow_invokes_graph(fake_graph):
         )
 
     assert response.status_code == 200
+    body = response.json()
+    assert body["workflow"] == "listing"
+    assert body["concept_id"] == "concept-1"
+    assert body["current_state"] == "approval_requested"
+    assert body["approval_id"] == "approval:concept-1"
+    assert len(body["thread_id"]) == 36
     assert fake_graph.inputs == [
         {
             "concept_id": "concept-1",
             "store_id": "store-1",
             "correlation_id": "corr-1",
+            "thread_id": body["thread_id"],
             "current_state": "concept_ingested",
             "concept_data": {"seed": "billable hours joke"},
         }
     ]
-    assert response.json() == {
-        "workflow": "listing",
-        "concept_id": "concept-1",
-        "current_state": "approval_requested",
-        "approval_id": "approval:concept-1",
-    }
+    assert fake_graph.configs == [{"configurable": {"thread_id": body["thread_id"]}}]
 
 
 @pytest.mark.asyncio
@@ -83,7 +102,12 @@ async def test_health_returns_ok(fake_graph):
 
 
 @pytest.mark.asyncio
-async def test_ready_reports_compiled_graph(fake_graph):
+async def test_ready_reports_compiled_graph(mocker, fake_graph):
+    mocker.patch(
+        "pod.workflows.runner.check_database",
+        new=AsyncMock(return_value={"status": "ok"}),
+    )
+
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -92,3 +116,60 @@ async def test_ready_reports_compiled_graph(fake_graph):
     assert response.status_code == 200
     assert response.json()["status"] == "ready"
     assert response.json()["checks"]["workflow_graph"]["status"] == "ok"
+    assert response.json()["checks"]["database"] == {"status": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_ready_reports_not_ready_when_database_is_down(mocker, fake_graph):
+    mocker.patch(
+        "pod.workflows.runner.check_database",
+        new=AsyncMock(return_value={"status": "error", "message": "db down"}),
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "not_ready"
+    assert response.json()["checks"]["database"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_resume_workflow_approve_continues_to_publish(fake_graph):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/workflows/listing/resume",
+            json={"thread_id": "test-thread-id", "decision": "approve"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["thread_id"] == "test-thread-id"
+    assert body["current_state"] == "published"
+    assert fake_graph.configs[-1] == {"configurable": {"thread_id": "test-thread-id"}}
+
+
+@pytest.mark.asyncio
+async def test_resume_workflow_reject_updates_checkpoint_without_publishing(fake_graph):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/workflows/listing/resume",
+            json={"thread_id": "test-thread-id", "decision": "reject"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["current_state"] == "rejected"
+    assert fake_graph.inputs == []
+    assert fake_graph.state_updates == [
+        {
+            "config": {"configurable": {"thread_id": "test-thread-id"}},
+            "values": {"current_state": "rejected"},
+            "as_node": "approval",
+        }
+    ]

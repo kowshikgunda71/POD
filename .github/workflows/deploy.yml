@@ -37,6 +37,8 @@ jobs:
           DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod
           REDIS_URL=redis://redis:6379/0
           SQS_QUEUE_URL=http://elasticmq:9324/000000000000/concept_ingest.fifo
+          APPROVAL_API_URL=http://app:8000
+          WORKFLOW_RUNNER_API_URL=http://workflow-runner:8000
           AWS_REGION=us-east-1
           AWS_ACCESS_KEY_ID=local
           AWS_SECRET_ACCESS_KEY=local
@@ -67,7 +69,7 @@ jobs:
           exit 1
 
       - name: Run migrations
-        run: uv run alembic upgrade head
+        run: docker compose run --rm app uv run alembic upgrade head
 
       - name: Start app services
         run: docker compose up -d

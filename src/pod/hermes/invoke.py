@@ -17,9 +17,11 @@ import hashlib
 import asyncio
 import structlog
 import litellm
+import yaml
 from typing import Any
 from datetime import datetime, timezone
 from pathlib import Path
+from litellm.router import Router
 
 from pod.contracts.hermes import HermesInput, HermesOutput
 from pod.contracts.audit import HermesAuditRow
@@ -67,6 +69,18 @@ _ESCALATION_THRESHOLDS: dict[str, float] = {
 
 # Skills base path — resolved relative to repo root
 _SKILLS_DIR = Path(__file__).parent.parent.parent.parent / "skills"
+_CONFIG_PATH = Path(__file__).parent.parent.parent.parent / "config" / "litellm.yaml"
+
+
+def _load_router() -> Router:
+    config = yaml.safe_load(_CONFIG_PATH.read_text())
+    return Router(
+        model_list=config["model_list"],
+        **config.get("router_settings", {}),
+    )
+
+
+_router = _load_router()
 
 
 class CompletionFailoverExhausted(Exception):
@@ -124,9 +138,9 @@ async def _completion_with_failover(
 
     for attempt, candidate in enumerate(candidates, start=1):
         try:
-            response = await litellm.acompletion(
+            response = await _router.acompletion(  # pyright: ignore[reportCallIssue, reportArgumentType]
                 model=candidate,
-                messages=messages,
+                messages=messages,  # pyright: ignore[reportArgumentType]
                 tools=tools,
                 tool_choice="auto",
                 timeout=COMPLETION_TIMEOUT_S,

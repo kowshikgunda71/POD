@@ -1,7 +1,7 @@
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 from pod.contracts.hermes import HermesInput, HermesOutput
-from pod.hermes.invoke import invoke, _ROLE_MODELS
+from pod.hermes.invoke import invoke, _ROLE_MODELS, _router
 
 
 @pytest.fixture
@@ -40,8 +40,9 @@ def _mock_tool_call(call_id: str, name: str, arguments: str):
 @pytest.mark.asyncio
 async def test_invoke_returns_hermes_output(basic_input):
     content = '{"stalled_jobs": [], "retry_candidates": [], "dlq_items": [], "recommended_actions": []}'
-    with patch(
-        "pod.hermes.invoke.litellm.acompletion",
+    with patch.object(
+        _router,
+        "acompletion",
         new=AsyncMock(return_value=_mock_response(content)),
     ):
         with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.001):
@@ -76,7 +77,7 @@ async def test_orchestrator_roles_use_claude_opus(basic_input):
     completion = AsyncMock(
         return_value=_mock_response(content, model="anthropic/claude-opus-4-6")
     )
-    with patch("pod.hermes.invoke.litellm.acompletion", new=completion):
+    with patch.object(_router, "acompletion", new=completion):
         with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.005):
             result = await invoke(request)
     # Orchestrator tier: first call must target orchestrator-primary
@@ -97,7 +98,7 @@ async def test_researcher_roles_use_gpt4o_mini():
     completion = AsyncMock(
         return_value=_mock_response(content, model="openai/gpt-4o-mini")
     )
-    with patch("pod.hermes.invoke.litellm.acompletion", new=completion):
+    with patch.object(_router, "acompletion", new=completion):
         with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.0005):
             result = await invoke(request)
     assert completion.call_args_list[0].kwargs["model"] == "researcher-primary"
@@ -116,7 +117,7 @@ async def test_invoke_fails_over_to_fallback_on_primary_errors(basic_input):
         ]
     )
 
-    with patch("pod.hermes.invoke.litellm.acompletion", new=completion):
+    with patch.object(_router, "acompletion", new=completion):
         with patch("pod.hermes.invoke.asyncio.sleep", new=AsyncMock()):
             with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.0):
                 result = await invoke(basic_input)
@@ -133,8 +134,9 @@ async def test_invoke_fails_over_to_fallback_on_primary_errors(basic_input):
 @pytest.mark.asyncio
 async def test_invoke_sets_escalation_when_confidence_low(basic_input):
     content = "not json at all — confidence should be low"
-    with patch(
-        "pod.hermes.invoke.litellm.acompletion",
+    with patch.object(
+        _router,
+        "acompletion",
         new=AsyncMock(return_value=_mock_response(content)),
     ):
         with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.0):
@@ -149,8 +151,9 @@ async def test_invoke_persists_audit_row_when_connection_is_supplied(basic_input
     audit_conn = object()
     audit_writer = AsyncMock()
 
-    with patch(
-        "pod.hermes.invoke.litellm.acompletion",
+    with patch.object(
+        _router,
+        "acompletion",
         new=AsyncMock(return_value=_mock_response(content)),
     ):
         with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.001):
@@ -174,8 +177,9 @@ async def test_invoke_returns_auditable_escalation_when_llm_call_fails(basic_inp
     audit_conn = object()
     audit_writer = AsyncMock()
 
-    with patch(
-        "pod.hermes.invoke.litellm.acompletion",
+    with patch.object(
+        _router,
+        "acompletion",
         new=AsyncMock(side_effect=RuntimeError("provider timeout")),
     ):
         with patch("pod.hermes.invoke.asyncio.sleep", new=AsyncMock()):
@@ -211,8 +215,9 @@ async def test_operator_concierge_uses_shared_sidecar_tool_handlers():
         '{"mode": "ops_copilot", "summary": "healthy", "recommended_actions": [], "requires_human_confirmation": false, "runbook_refs": [], "concept_ids": []}'
     )
 
-    with patch(
-        "pod.hermes.invoke.litellm.acompletion",
+    with patch.object(
+        _router,
+        "acompletion",
         new=AsyncMock(side_effect=[first, second]),
     ):
         with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.001):

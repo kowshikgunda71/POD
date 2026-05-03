@@ -3,12 +3,9 @@ services:
     build:
       context: .
     command:
-      - uv
-      - run
-      - pytest
-      - tests/
-      - -v
-      - --tb=short
+      - sh
+      - -c
+      - uv run alembic upgrade head && uv run pytest tests/ -v --tb=short
     environment:
       - DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod
       - REDIS_URL=redis://redis:6379/0
@@ -21,6 +18,7 @@ services:
       - STORE_ID=test-store
       - INTERNAL_API_TOKEN=test-token
       - APPROVAL_API_URL=http://localhost:8000
+      - WORKFLOW_RUNNER_API_URL=http://workflow-runner:8000
       - TEST_MODE=true
     depends_on:
       postgres:

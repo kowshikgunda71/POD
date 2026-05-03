@@ -35,4 +35,5 @@ class Settings(BaseSettings):
 
     internal_api_token: str = "changeme"
     approval_api_url: str = "http://localhost:8000"
+    workflow_runner_api_url: str = "http://localhost:8001"
     litellm_config_path: str = "config/litellm.yaml"

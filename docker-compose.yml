@@ -6,17 +6,18 @@ services:
       - path: .env
         required: false
     environment:
-      - DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod
-      - REDIS_URL=redis://redis:6379/0
-      - SQS_QUEUE_URL=http://elasticmq:9324/000000000000/concept_ingest.fifo
-      - AWS_REGION=us-east-1
-      - AWS_ACCESS_KEY_ID=local
-      - AWS_SECRET_ACCESS_KEY=local
-      - OPENAI_API_KEY=docker-local-placeholder
-      - ANTHROPIC_API_KEY=docker-local-placeholder
-      - STORE_ID=docker-local-store
-      - INTERNAL_API_TOKEN=docker-local-token
-      - APPROVAL_API_URL=http://app:8000
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://pod:pod@postgres:5432/pod}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - SQS_QUEUE_URL=${SQS_QUEUE_URL:-http://elasticmq:9324/000000000000/concept_ingest.fifo}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-local}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-local}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-docker-local-placeholder}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-docker-local-placeholder}
+      - STORE_ID=${STORE_ID:-docker-local-store}
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-docker-local-token}
+      - APPROVAL_API_URL=${APPROVAL_API_URL:-http://app:8000}
+      - WORKFLOW_RUNNER_API_URL=${WORKFLOW_RUNNER_API_URL:-http://workflow-runner:8000}
     ports:
       - "8000:8000"
     healthcheck:
@@ -54,17 +55,18 @@ services:
       - path: .env
         required: false
     environment:
-      - DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod
-      - REDIS_URL=redis://redis:6379/0
-      - SQS_QUEUE_URL=http://elasticmq:9324/000000000000/concept_ingest.fifo
-      - AWS_REGION=us-east-1
-      - AWS_ACCESS_KEY_ID=local
-      - AWS_SECRET_ACCESS_KEY=local
-      - OPENAI_API_KEY=docker-local-placeholder
-      - ANTHROPIC_API_KEY=docker-local-placeholder
-      - STORE_ID=docker-local-store
-      - INTERNAL_API_TOKEN=docker-local-token
-      - APPROVAL_API_URL=http://app:8000
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://pod:pod@postgres:5432/pod}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - SQS_QUEUE_URL=${SQS_QUEUE_URL:-http://elasticmq:9324/000000000000/concept_ingest.fifo}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-local}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-local}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-docker-local-placeholder}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-docker-local-placeholder}
+      - STORE_ID=${STORE_ID:-docker-local-store}
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-docker-local-token}
+      - APPROVAL_API_URL=${APPROVAL_API_URL:-http://app:8000}
+      - WORKFLOW_RUNNER_API_URL=${WORKFLOW_RUNNER_API_URL:-http://workflow-runner:8000}
     ports:
       - "8001:8000"
     healthcheck:
@@ -102,17 +104,18 @@ services:
       - path: .env
         required: false
     environment:
-      - DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod
-      - REDIS_URL=redis://redis:6379/0
-      - SQS_QUEUE_URL=http://elasticmq:9324/000000000000/concept_ingest.fifo
-      - AWS_REGION=us-east-1
-      - AWS_ACCESS_KEY_ID=local
-      - AWS_SECRET_ACCESS_KEY=local
-      - OPENAI_API_KEY=docker-local-placeholder
-      - ANTHROPIC_API_KEY=docker-local-placeholder
-      - STORE_ID=docker-local-store
-      - INTERNAL_API_TOKEN=docker-local-token
-      - APPROVAL_API_URL=http://app:8000
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://pod:pod@postgres:5432/pod}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - SQS_QUEUE_URL=${SQS_QUEUE_URL:-http://elasticmq:9324/000000000000/concept_ingest.fifo}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-local}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-local}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-docker-local-placeholder}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-docker-local-placeholder}
+      - STORE_ID=${STORE_ID:-docker-local-store}
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-docker-local-token}
+      - APPROVAL_API_URL=${APPROVAL_API_URL:-http://app:8000}
+      - WORKFLOW_RUNNER_API_URL=${WORKFLOW_RUNNER_API_URL:-http://workflow-runner:8000}
     ports:
       - "8002:8000"
     healthcheck:

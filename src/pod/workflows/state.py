@@ -21,6 +21,7 @@ class ListingState(TypedDict, total=False):
     concept_id: str
     store_id: str
     correlation_id: str
+    thread_id: str
     current_state: ListingStateValue
     concept_data: dict[str, Any]
     design_spec: dict[str, Any]

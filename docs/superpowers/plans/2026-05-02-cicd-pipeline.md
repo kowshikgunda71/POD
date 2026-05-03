@@ -8,7 +8,7 @@
 
 **Tech Stack:** GitHub Actions, Docker Compose, uv, ruff, pyright, pytest, Alembic, Telegram Bot API
 
-**Implementation status (2026-05-03):** Tasks 1-5 are implemented in the repo and committed locally. Local verification passed for `uv sync --dev`, `uv run ruff check src/ tests/`, `uv run ruff format --check src/ tests/`, YAML parsing via Ruby, Makefile tab inspection, and `uv run pytest` (80 passed). `uv run pyright src/` still reports the known baseline 30 errors and remains warning-only in CI. Docker compose verification is pending because `docker` is not installed or not on PATH on the current machine. Push is still pending.
+**Implementation status (2026-05-03):** Tasks 1-5 are implemented in the repo and committed locally. Follow-up fixes are now implemented: deploy migrations run inside Docker, compose env values interpolate real `.env`/secret values, the test stack runs Alembic before pytest, and `make test` cleans up after failures. Local verification passed for `uv sync --dev`, ruff check/format, YAML parsing via Ruby, Alembic history, and `uv run pytest` (85 passed). `uv run pyright src/` still reports the known baseline 30 errors and remains warning-only in CI. Docker compose verification is pending because `docker` is not installed or not on PATH on the current machine. Push is still pending.
 
 > **Before starting:** Replace every occurrence of `<your-org>/<repo>` in this plan with your actual GitHub repository path (e.g. `kowshik/pod`). It appears in Tasks 3, 4, 6, and 7.
 

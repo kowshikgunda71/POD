@@ -264,6 +264,7 @@ async def approval_node(state: ListingState) -> ListingState:
                     json={
                         "chat_id": settings.telegram_chat_id,
                         "concept_id": state["concept_id"],
+                        "thread_id": state.get("thread_id", ""),
                         "design_preview_url": state.get("rendered_asset_url")
                         or "pending",
                         "design_version_id": (state.get("design_spec") or {}).get(

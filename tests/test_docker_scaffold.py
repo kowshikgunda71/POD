@@ -25,12 +25,19 @@ def test_compose_defines_replicable_local_services():
     assert "hermes-api:" in compose
     assert "pod.workflows.runner:app" in compose
     assert "pod.hermes.api:app" in compose
-    assert "OPENAI_API_KEY=docker-local-placeholder" in compose
-    assert "ANTHROPIC_API_KEY=docker-local-placeholder" in compose
-    assert "STORE_ID=docker-local-store" in compose
-    assert "INTERNAL_API_TOKEN=docker-local-token" in compose
-    assert "DATABASE_URL=postgresql+asyncpg://pod:pod@postgres:5432/pod" in compose
-    assert "REDIS_URL=redis://redis:6379/0" in compose
+    assert "OPENAI_API_KEY=${OPENAI_API_KEY:-docker-local-placeholder}" in compose
+    assert "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-docker-local-placeholder}" in compose
+    assert "STORE_ID=${STORE_ID:-docker-local-store}" in compose
+    assert "INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-docker-local-token}" in compose
+    assert (
+        "DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://pod:pod@postgres:5432/pod}"
+        in compose
+    )
+    assert "REDIS_URL=${REDIS_URL:-redis://redis:6379/0}" in compose
+    assert (
+        "WORKFLOW_RUNNER_API_URL=${WORKFLOW_RUNNER_API_URL:-http://workflow-runner:8000}"
+        in compose
+    )
 
 
 def test_compose_adds_healthchecks_for_http_services():

@@ -1,4 +1,5 @@
 from langgraph.graph import StateGraph, END
+
 from pod.workflows.state import ListingState
 from pod.workflows.nodes import (
     research_node,
@@ -16,7 +17,7 @@ from pod.workflows.nodes import (
 )
 
 
-def build_graph():
+def build_graph(checkpointer=None):
     g = StateGraph(ListingState)
 
     g.add_node("research", research_node)
@@ -82,4 +83,11 @@ def build_graph():
     )
     g.add_edge("publish", END)
 
-    return g.compile()
+    compile_kwargs = {}
+    if checkpointer is not None:
+        compile_kwargs = {
+            "checkpointer": checkpointer,
+            "interrupt_before": ["publish"],
+        }
+
+    return g.compile(**compile_kwargs)

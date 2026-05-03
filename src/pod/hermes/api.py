@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from pod.config import Settings
 from pod.contracts.hermes import HermesInput, HermesOutput
 from pod.hermes.invoke import invoke
-from pod.observability.health import readiness, required_check
+from pod.observability.health import check_database, readiness, required_check
 from pod.observability.logging import install_request_logging
 from pod.sidecar.mcp_server import mcp_endpoint
 
@@ -36,6 +36,7 @@ async def health() -> dict[str, str]:
 async def ready(settings: Settings = Depends(get_settings)) -> JSONResponse:
     status_code, payload = readiness(
         {
+            "database": await check_database(settings.database_url),
             "openai_api_key": required_check(settings.openai_api_key),
             "anthropic_api_key": required_check(settings.anthropic_api_key),
             "internal_api_token": required_check(settings.internal_api_token),

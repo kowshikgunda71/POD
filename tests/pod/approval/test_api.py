@@ -1,4 +1,6 @@
 import pytest
+import httpx
+import respx
 from httpx import ASGITransport, AsyncClient
 from unittest.mock import AsyncMock
 
@@ -17,6 +19,8 @@ class FakeSettings:
     internal_api_token = "test-token"
     telegram_bot_token = "telegram-token"
     database_url = "postgresql+asyncpg://pod:pod@localhost:5432/pod"
+    approval_api_url = "http://localhost:8000"
+    workflow_runner_api_url = "http://localhost:8001"
 
 
 class FakeTelegramClient:
@@ -93,12 +97,14 @@ def test_approval_request_statement_is_idempotent_for_retries():
         approval_id="approval:concept-1",
         concept_id="concept-1",
         design_version_id="design-v1",
+        thread_id="thread-1",
     )
 
     sql = str(statement.compile(dialect=postgresql.dialect()))
 
     assert "ON CONFLICT (approval_id) DO UPDATE" in sql
     assert "design_version_id" in sql
+    assert "thread_id" in sql
 
 
 @pytest.mark.asyncio
@@ -163,6 +169,7 @@ async def test_send_approval_persists_approval_request(fake_db):
                 "concept_id": "concept-1",
                 "design_preview_url": "https://r2.example/preview.png",
                 "design_version_id": "design-v1",
+                "thread_id": "thread-1",
             },
         )
 
@@ -171,6 +178,7 @@ async def test_send_approval_persists_approval_request(fake_db):
     assert fake_db.params_for(0)["approval_id"] == "approval:concept-1"
     assert fake_db.params_for(0)["concept_id"] == "concept-1"
     assert fake_db.params_for(0)["design_version_id"] == "design-v1"
+    assert fake_db.params_for(0)["thread_id"] == "thread-1"
     assert fake_db.params_for(0)["decision"] is None
     assert fake_db.commits == 1
 
@@ -247,12 +255,45 @@ async def test_callback_persists_decision(fake_db):
         )
 
     assert response.status_code == 200
-    assert "UPDATE approvals" in fake_db.sql_for(0)
-    assert fake_db.params_for(0)["approval_id_1"] == "approval:concept-1"
-    assert fake_db.params_for(0)["decision"] == "reject"
-    assert fake_db.params_for(0)["decided_by"] == "daisy"
-    assert fake_db.params_for(0)["decided_at"] is not None
+    assert "UPDATE approvals" in fake_db.sql_for(1)
+    assert fake_db.params_for(1)["approval_id_1"] == "approval:concept-1"
+    assert fake_db.params_for(1)["decision"] == "reject"
+    assert fake_db.params_for(1)["decided_by"] == "daisy"
+    assert fake_db.params_for(1)["decided_at"] is not None
     assert fake_db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_callback_resumes_workflow_after_decision(mocker, fake_db):
+    mocker.patch(
+        "pod.approval.api._get_thread_id_for_concept",
+        new=AsyncMock(return_value="thread-123"),
+    )
+
+    with respx.mock:
+        resume_route = respx.post(
+            "http://localhost:8001/workflows/listing/resume"
+        ).mock(return_value=httpx.Response(200, json={"current_state": "published"}))
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                "/approvals/callback",
+                headers={"X-Token": "test-token"},
+                json={
+                    "callback_query_id": "cb-1",
+                    "data": "approve:concept-1",
+                    "decided_by": "daisy",
+                },
+            )
+
+    assert response.status_code == 200
+    assert resume_route.called
+    assert resume_route.calls[0].request.headers["X-Token"] == "test-token"
+    assert resume_route.calls[0].request.content == (
+        b'{"thread_id":"thread-123","decision":"approve"}'
+    )
 
 
 @pytest.mark.asyncio
