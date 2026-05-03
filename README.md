@@ -84,6 +84,7 @@ Start a listing workflow:
 ```bash
 curl -X POST http://localhost:8001/workflows/listing/start \
   -H "Content-Type: application/json" \
+  -H "X-Token: docker-local-token" \
   -d '{
     "concept_id": "concept-1",
     "store_id": "store-1",
@@ -120,9 +121,10 @@ marketplace access.
 uv run uvicorn pod.hermes.api:app --host 0.0.0.0 --port 8002
 ```
 
-Merge `hermes-agent-config/mcp.yaml` into `~/.hermes/config.yaml`, then reload
-Hermes MCP with `/reload-mcp`. The config uses a tight allowlist for health,
-queue, approval, audit, runbook, listing-quality, and model-cutover tools.
+Merge `hermes-agent-config/mcp.yaml` into `~/.hermes/config.yaml`, replace the
+sample `X-Token` header with your `INTERNAL_API_TOKEN`, then reload Hermes MCP
+with `/reload-mcp`. The config uses a tight allowlist for health, queue,
+approval, audit, runbook, listing-quality, and model-cutover tools.
 
 Generate fresh session context:
 

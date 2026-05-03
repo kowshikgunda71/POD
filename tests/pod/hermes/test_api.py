@@ -140,6 +140,7 @@ async def test_hermes_api_mounts_read_only_mcp_endpoint():
     ) as client:
         response = await client.post(
             "/mcp",
+            headers={"X-Token": "test-token"},
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         )
 
@@ -147,3 +148,16 @@ async def test_hermes_api_mounts_read_only_mcp_endpoint():
     expected_names = {tool["name"] for tool in OPERATOR_MCP_TOOLS}
     actual_names = {tool["name"] for tool in response.json()["result"]["tools"]}
     assert actual_names == expected_names
+
+
+@pytest.mark.asyncio
+async def test_hermes_mcp_endpoint_requires_internal_token():
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+
+    assert response.status_code == 401

@@ -7,6 +7,7 @@ from pod.workflows.runner import app, get_settings, get_workflow_graph
 
 class FakeSettings:
     database_url = "postgresql+asyncpg://pod:pod@localhost:5432/pod"
+    internal_api_token = "test-token"
 
 
 class FakeGraph:
@@ -49,6 +50,7 @@ async def test_start_listing_workflow_invokes_graph(fake_graph):
     ) as client:
         response = await client.post(
             "/workflows/listing/start",
+            headers={"X-Token": "test-token"},
             json={
                 "concept_id": "concept-1",
                 "store_id": "store-1",
@@ -84,10 +86,25 @@ async def test_unknown_workflow_returns_404(fake_graph):
     ) as client:
         response = await client.post(
             "/workflows/not-real/start",
+            headers={"X-Token": "test-token"},
             json={"concept_id": "concept-1", "store_id": "store-1"},
         )
 
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_start_listing_workflow_requires_internal_token(fake_graph):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/workflows/listing/start",
+            json={"concept_id": "concept-1", "store_id": "store-1"},
+        )
+
+    assert response.status_code == 401
+    assert fake_graph.inputs == []
 
 
 @pytest.mark.asyncio
@@ -143,6 +160,7 @@ async def test_resume_workflow_approve_continues_to_publish(fake_graph):
     ) as client:
         response = await client.post(
             "/workflows/listing/resume",
+            headers={"X-Token": "test-token"},
             json={"thread_id": "test-thread-id", "decision": "approve"},
         )
 
@@ -160,6 +178,7 @@ async def test_resume_workflow_reject_updates_checkpoint_without_publishing(fake
     ) as client:
         response = await client.post(
             "/workflows/listing/resume",
+            headers={"X-Token": "test-token"},
             json={"thread_id": "test-thread-id", "decision": "reject"},
         )
 

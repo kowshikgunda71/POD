@@ -11,6 +11,8 @@ def test_hermes_mcp_config_uses_documented_allowlisted_shape():
 
     assert "mcp_servers:" in config
     assert "mcpServers:" not in config
+    assert "headers:" in config
+    assert "X-Token: docker-local-token" in config
     assert "resources: false" in config
     assert "prompts: false" in config
 

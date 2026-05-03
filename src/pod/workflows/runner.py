@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
@@ -30,6 +30,17 @@ class WorkflowResumeRequest(BaseModel):
 
 def get_settings() -> Settings:
     return Settings()  # pyright: ignore[reportCallIssue]
+
+
+def _require_internal_token(
+    x_token: str | None = Header(default=None, alias="X-Token"),
+    settings: Settings = Depends(get_settings),
+) -> None:
+    if x_token != settings.internal_api_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid internal token",
+        )
 
 
 def _checkpoint_database_url(database_url: str) -> str:
@@ -68,7 +79,10 @@ async def ready(
     return JSONResponse(payload, status_code=status_code)
 
 
-@app.post("/workflows/{workflow_name}/start")
+@app.post(
+    "/workflows/{workflow_name}/start",
+    dependencies=[Depends(_require_internal_token)],
+)
 async def start_workflow(
     workflow_name: str,
     request: WorkflowStartRequest,
@@ -100,7 +114,10 @@ async def start_workflow(
     }
 
 
-@app.post("/workflows/{workflow_name}/resume")
+@app.post(
+    "/workflows/{workflow_name}/resume",
+    dependencies=[Depends(_require_internal_token)],
+)
 async def resume_workflow(
     workflow_name: str,
     request: WorkflowResumeRequest,

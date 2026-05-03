@@ -53,4 +53,10 @@ async def invoke_hermes(request: HermesInput) -> HermesOutput:
 # Hermes Agent connects to POD through this read-only MCP surface. Keeping it
 # on the existing Hermes API port avoids a second local service and matches the
 # documented `http://localhost:8002/mcp` sidecar config.
-app.add_api_route("/mcp", mcp_endpoint, methods=["POST"], include_in_schema=False)
+app.add_api_route(
+    "/mcp",
+    mcp_endpoint,
+    methods=["POST"],
+    dependencies=[Depends(_require_internal_token)],
+    include_in_schema=False,
+)

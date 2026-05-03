@@ -77,6 +77,9 @@ def _state_for_decision(decision: str) -> str:
     }[decision]
 
 
+TERMINAL_DECISIONS = {"approve", "reject", "block"}
+
+
 def _approval_request_statement(
     approval_id: str,
     concept_id: str,
@@ -122,6 +125,78 @@ async def _get_thread_id_for_concept(concept_id: str, db_session: Any | None) ->
         return ""
     row = mappings().first()
     return (row or {}).get("thread_id") or ""
+
+
+async def _resume_workflow_after_decision(
+    settings: Settings,
+    thread_id: str,
+    decision: str,
+) -> None:
+    if decision not in TERMINAL_DECISIONS or not thread_id:
+        return
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                f"{settings.workflow_runner_api_url}/workflows/listing/resume",
+                json={"thread_id": thread_id, "decision": decision},
+                headers={"X-Token": settings.internal_api_token},
+            )
+            response.raise_for_status()
+    except Exception as exc:
+        log.warning(
+            "approval.callback.resume_failed",
+            thread_id=thread_id,
+            decision=decision,
+            error=str(exc),
+        )
+
+
+async def _record_approval_decision(
+    *,
+    concept_id: str,
+    decision: str,
+    decided_by: str,
+    settings: Settings,
+    db_session: Any | None,
+) -> str:
+    current_state = _state_for_decision(decision)
+    if decision == "queue" or db_session is None:
+        return current_state
+
+    try:
+        thread_id = await _get_thread_id_for_concept(concept_id, db_session)
+        result = await db_session.execute(
+            approvals.update()
+            .where(approvals.c.approval_id == _approval_id(concept_id))
+            .where(approvals.c.decision.is_(None))
+            .values(
+                decision=decision,
+                decided_by=decided_by,
+                decided_at=datetime.now(timezone.utc),
+            )
+        )
+        if getattr(result, "rowcount", None) == 0:
+            await _rollback_if_possible(db_session)
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="pending approval not found",
+            )
+        await db_session.commit()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await _rollback_if_possible(db_session)
+        log.exception(
+            "approval.decision.persist_failed",
+            concept_id=concept_id,
+            decision=decision,
+            error_type=type(exc).__name__,
+        )
+        raise
+
+    await _resume_workflow_after_decision(settings, thread_id, decision)
+    return current_state
 
 
 @app.get("/health")
@@ -190,61 +265,20 @@ async def handle_callback(
 ) -> dict[str, str]:
     try:
         decision, concept_id = request.data.split(":", 1)
-        current_state = _state_for_decision(decision)
+        _state_for_decision(decision)
     except (ValueError, KeyError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="callback data must be one of approve|reject|block|queue:<concept_id>",
         ) from exc
 
-    thread_id = ""
-    if db_session is not None:
-        try:
-            thread_id = await _get_thread_id_for_concept(concept_id, db_session)
-            result = await db_session.execute(
-                approvals.update()
-                .where(approvals.c.approval_id == _approval_id(concept_id))
-                .values(
-                    decision=decision,
-                    decided_by=request.decided_by,
-                    decided_at=datetime.now(timezone.utc),
-                )
-            )
-            if getattr(result, "rowcount", None) == 0:
-                await _rollback_if_possible(db_session)
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="approval not found",
-                )
-            await db_session.commit()
-        except HTTPException:
-            raise
-        except Exception as exc:
-            await _rollback_if_possible(db_session)
-            log.exception(
-                "approval.callback.persist_failed",
-                concept_id=concept_id,
-                decision=decision,
-                error_type=type(exc).__name__,
-            )
-            raise
-
-    if decision in {"approve", "reject", "block"} and thread_id:
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.post(
-                    f"{settings.workflow_runner_api_url}/workflows/listing/resume",
-                    json={"thread_id": thread_id, "decision": decision},
-                    headers={"X-Token": settings.internal_api_token},
-                )
-                response.raise_for_status()
-        except Exception as exc:
-            log.warning(
-                "approval.callback.resume_failed",
-                thread_id=thread_id,
-                decision=decision,
-                error=str(exc),
-            )
+    current_state = await _record_approval_decision(
+        concept_id=concept_id,
+        decision=decision,
+        decided_by=request.decided_by,
+        settings=settings,
+        db_session=db_session,
+    )
 
     return {
         "approval_id": _approval_id(concept_id),
@@ -352,6 +386,7 @@ async def list_listings(
 async def operator_decide(
     concept_id: str,
     request: OperatorDecideRequest,
+    settings: Settings = Depends(get_settings),
     db_session: Any | None = Depends(get_db_session),
 ) -> dict:
     """Confirm-gated approval decision for the operator sidecar."""
@@ -360,22 +395,13 @@ async def operator_decide(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable"
         )
 
-    result = await db_session.execute(
-        approvals.update()
-        .where(approvals.c.concept_id == concept_id)
-        .where(approvals.c.decision.is_(None))
-        .values(
-            decision=request.decision,
-            decided_by=request.decided_by,
-            decided_at=datetime.now(timezone.utc),
-        )
+    current_state = await _record_approval_decision(
+        concept_id=concept_id,
+        decision=request.decision,
+        decided_by=request.decided_by,
+        settings=settings,
+        db_session=db_session,
     )
-    if getattr(result, "rowcount", None) == 0:
-        await _rollback_if_possible(db_session)
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="pending approval not found"
-        )
-    await db_session.commit()
     log.info(
         "operator.decide",
         concept_id=concept_id,
@@ -386,5 +412,5 @@ async def operator_decide(
         "concept_id": concept_id,
         "decision": request.decision,
         "decided_by": request.decided_by,
-        "current_state": _state_for_decision(request.decision),
+        "current_state": current_state,
     }
