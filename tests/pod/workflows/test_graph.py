@@ -1,8 +1,14 @@
+import contextlib
+import httpx
+import respx
+
 from pod.workflows.state import ListingState
 from pod.workflows.graph import build_graph
 from pod.contracts.hermes import HermesOutput
 from pod.workflows.nodes import (
+    approval_node,
     design_brief_node,
+    publish_node,
     research_node,
     route_after_hermes_node,
     seo_node,
@@ -34,6 +40,11 @@ def _hermes_output(result: dict, escalation_recommended: bool = False) -> Hermes
         latency_ms=10,
         cost_usd=0.001,
     )
+
+
+@contextlib.asynccontextmanager
+async def _no_db():
+    yield None
 
 
 async def test_research_node_invokes_hermes_for_concept_research(mocker):
@@ -139,3 +150,116 @@ async def test_hermes_node_dead_letters_escalated_output(mocker):
     assert result["current_state"] == "dead_letter"
     assert result["error"] == "Hermes research_coordinator escalated: provider timeout"
     assert route_after_hermes_node(result) == "halt"
+
+
+async def test_approval_node_dead_letters_when_delivery_config_missing(mocker):
+    class FakeSettings:
+        database_url = "postgresql+asyncpg://pod:pod@localhost:5432/pod"
+        telegram_chat_id = 0
+        approval_api_url = "http://approval.local"
+        internal_api_token = "test-token"
+
+    mocker.patch("pod.config.Settings", return_value=FakeSettings())
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+
+    result = await approval_node(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            correlation_id="corr-1",
+            thread_id="thread-1",
+        )
+    )
+
+    assert result["current_state"] == "dead_letter"
+    assert (
+        result["error"] == "approval delivery failed: approval delivery not configured"
+    )
+
+
+async def test_approval_node_dead_letters_when_send_fails(mocker):
+    class FakeSettings:
+        database_url = "postgresql+asyncpg://pod:pod@localhost:5432/pod"
+        telegram_chat_id = 12345
+        approval_api_url = "http://approval.local"
+        internal_api_token = "test-token"
+
+    mocker.patch("pod.config.Settings", return_value=FakeSettings())
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+
+    with respx.mock:
+        respx.post("http://approval.local/approvals/send").mock(
+            return_value=httpx.Response(500, json={"detail": "telegram down"})
+        )
+        result = await approval_node(
+            ListingState(
+                concept_id="concept-1",
+                store_id="store-1",
+                correlation_id="corr-1",
+                thread_id="thread-1",
+            )
+        )
+
+    assert result["current_state"] == "dead_letter"
+    assert result["error"].startswith("approval delivery failed:")
+
+
+async def test_approval_node_records_requested_state_when_send_succeeds(mocker):
+    class FakeSettings:
+        database_url = "postgresql+asyncpg://pod:pod@localhost:5432/pod"
+        telegram_chat_id = 12345
+        approval_api_url = "http://approval.local"
+        internal_api_token = "test-token"
+
+    mocker.patch("pod.config.Settings", return_value=FakeSettings())
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+
+    with respx.mock:
+        route = respx.post("http://approval.local/approvals/send").mock(
+            return_value=httpx.Response(
+                200,
+                json={"approval_id": "approval:concept-1"},
+            )
+        )
+        result = await approval_node(
+            ListingState(
+                concept_id="concept-1",
+                store_id="store-1",
+                correlation_id="corr-1",
+                thread_id="thread-1",
+                rendered_asset_url="https://r2.example/render.png",
+            )
+        )
+
+    assert result["current_state"] == "approval_requested"
+    assert route.calls[0].request.headers["X-Token"] == "test-token"
+    assert route.calls[0].request.content == (
+        b'{"chat_id":12345,"concept_id":"concept-1","thread_id":"thread-1",'
+        b'"design_preview_url":"https://r2.example/render.png",'
+        b'"design_version_id":null}'
+    )
+
+
+async def test_publish_node_dead_letters_when_evidence_bundle_fails(mocker):
+    mocker.patch(
+        "pod.workflows.nodes.build_bundle",
+        side_effect=RuntimeError("bundle broken"),
+    )
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+
+    result = await publish_node(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            correlation_id="corr-1",
+            policy_decision={"decision": "pass", "rationale": "ok"},
+        )
+    )
+
+    assert result["current_state"] == "dead_letter"
+    assert result["listing_id"] == "corr-1"
+    assert result["error"] == "evidence bundle failed: bundle broken"

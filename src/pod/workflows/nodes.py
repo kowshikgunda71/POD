@@ -257,31 +257,41 @@ async def approval_node(state: ListingState) -> ListingState:
         from pod.config import Settings
 
         settings = Settings()
-        if settings.telegram_chat_id and settings.approval_api_url:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    f"{settings.approval_api_url}/approvals/send",
-                    json={
-                        "chat_id": settings.telegram_chat_id,
-                        "concept_id": state["concept_id"],
-                        "thread_id": state.get("thread_id", ""),
-                        "design_preview_url": state.get("rendered_asset_url")
-                        or "pending",
-                        "design_version_id": (state.get("design_spec") or {}).get(
-                            "template_id"
-                        ),
-                    },
-                    headers={"X-Token": settings.internal_api_token},
-                    timeout=10.0,
-                )
-                resp.raise_for_status()
-                approval_id = resp.json().get("approval_id", approval_id)
+        if not settings.telegram_chat_id or not settings.approval_api_url:
+            raise RuntimeError("approval delivery not configured")
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                f"{settings.approval_api_url}/approvals/send",
+                json={
+                    "chat_id": settings.telegram_chat_id,
+                    "concept_id": state["concept_id"],
+                    "thread_id": state.get("thread_id", ""),
+                    "design_preview_url": state.get("rendered_asset_url") or "pending",
+                    "design_version_id": (state.get("design_spec") or {}).get(
+                        "template_id"
+                    ),
+                },
+                headers={"X-Token": settings.internal_api_token},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            approval_id = resp.json().get("approval_id", approval_id)
     except Exception as exc:
         log.warning(
-            "workflow.approval.send_skipped",
+            "workflow.approval.send_failed",
             error=str(exc),
             concept_id=state.get("concept_id"),
         )
+        new_state: ListingState = {
+            **state,
+            "approval_id": approval_id,
+            "current_state": "dead_letter",
+            "error": f"approval delivery failed: {exc}",
+        }
+        async with _node_db() as session:
+            await _persist_listing(new_state, session)
+        return new_state
 
     new_state: ListingState = {
         **state,
@@ -334,7 +344,15 @@ async def publish_node(state: ListingState) -> ListingState:
             error=str(exc),
             concept_id=state.get("concept_id"),
         )
-        evidence_bundle_id = None
+        new_state: ListingState = {
+            **state,
+            "listing_id": listing_id,
+            "current_state": "dead_letter",
+            "error": f"evidence bundle failed: {exc}",
+        }
+        async with _node_db() as session:
+            await _persist_listing(new_state, session)
+        return new_state
 
     new_state: ListingState = {
         **state,

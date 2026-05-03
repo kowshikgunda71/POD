@@ -266,8 +266,8 @@ async def test_callback_persists_decision(fake_db):
 @pytest.mark.asyncio
 async def test_callback_resumes_workflow_after_decision(mocker, fake_db):
     mocker.patch(
-        "pod.approval.api._get_thread_id_for_concept",
-        new=AsyncMock(return_value="thread-123"),
+        "pod.approval.api._get_approval_context_for_concept",
+        new=AsyncMock(return_value={"thread_id": "thread-123", "decision": None}),
     )
 
     with respx.mock:
@@ -320,8 +320,8 @@ async def test_callback_queue_keeps_approval_pending(fake_db):
 @pytest.mark.asyncio
 async def test_operator_decide_resumes_workflow_after_approval(mocker, fake_db):
     mocker.patch(
-        "pod.approval.api._get_thread_id_for_concept",
-        new=AsyncMock(return_value="thread-123"),
+        "pod.approval.api._get_approval_context_for_concept",
+        new=AsyncMock(return_value={"thread_id": "thread-123", "decision": None}),
     )
 
     with respx.mock:
@@ -343,6 +343,64 @@ async def test_operator_decide_resumes_workflow_after_approval(mocker, fake_db):
     assert fake_db.commits == 1
     assert resume_route.called
     assert resume_route.calls[0].request.headers["X-Token"] == "test-token"
+
+
+@pytest.mark.asyncio
+async def test_repeated_same_decision_retries_workflow_resume(mocker, fake_db):
+    mocker.patch(
+        "pod.approval.api._get_approval_context_for_concept",
+        new=AsyncMock(return_value={"thread_id": "thread-123", "decision": "approve"}),
+    )
+
+    with respx.mock:
+        resume_route = respx.post(
+            "http://localhost:8001/workflows/listing/resume"
+        ).mock(return_value=httpx.Response(200, json={"current_state": "published"}))
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                "/approvals/callback",
+                headers={"X-Token": "test-token"},
+                json={
+                    "callback_query_id": "cb-1",
+                    "data": "approve:concept-1",
+                    "decided_by": "daisy",
+                },
+            )
+
+    assert response.status_code == 200
+    assert response.json()["current_state"] == "approved"
+    assert fake_db.statements == []
+    assert fake_db.commits == 0
+    assert resume_route.called
+
+
+@pytest.mark.asyncio
+async def test_conflicting_repeated_decision_returns_409(mocker, fake_db):
+    mocker.patch(
+        "pod.approval.api._get_approval_context_for_concept",
+        new=AsyncMock(return_value={"thread_id": "thread-123", "decision": "reject"}),
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/callback",
+            headers={"X-Token": "test-token"},
+            json={
+                "callback_query_id": "cb-1",
+                "data": "approve:concept-1",
+                "decided_by": "daisy",
+            },
+        )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "approval already decided"}
+    assert fake_db.statements == []
+    assert fake_db.commits == 0
 
 
 @pytest.mark.asyncio

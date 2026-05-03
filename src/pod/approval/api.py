@@ -113,18 +113,27 @@ async def _rollback_if_possible(db_session: Any) -> None:
         await rollback()
 
 
-async def _get_thread_id_for_concept(concept_id: str, db_session: Any | None) -> str:
+async def _get_approval_context_for_concept(
+    concept_id: str, db_session: Any | None
+) -> dict[str, str | None]:
     if db_session is None:
-        return ""
+        return {}
 
     result = await db_session.execute(
-        select(approvals.c.thread_id).where(approvals.c.concept_id == concept_id)
+        select(approvals.c.thread_id, approvals.c.decision).where(
+            approvals.c.concept_id == concept_id
+        )
     )
     mappings = getattr(result, "mappings", None)
     if mappings is None:
-        return ""
+        return {}
     row = mappings().first()
-    return (row or {}).get("thread_id") or ""
+    return dict(row or {})
+
+
+async def _get_thread_id_for_concept(concept_id: str, db_session: Any | None) -> str:
+    context = await _get_approval_context_for_concept(concept_id, db_session)
+    return context.get("thread_id") or ""
 
 
 async def _resume_workflow_after_decision(
@@ -165,7 +174,20 @@ async def _record_approval_decision(
         return current_state
 
     try:
-        thread_id = await _get_thread_id_for_concept(concept_id, db_session)
+        approval_context = await _get_approval_context_for_concept(
+            concept_id, db_session
+        )
+        thread_id = approval_context.get("thread_id") or ""
+        existing_decision = approval_context.get("decision")
+        if existing_decision:
+            if existing_decision == decision:
+                await _resume_workflow_after_decision(settings, thread_id, decision)
+                return current_state
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="approval already decided",
+            )
+
         result = await db_session.execute(
             approvals.update()
             .where(approvals.c.approval_id == _approval_id(concept_id))
