@@ -39,6 +39,7 @@ async def _persist_listing(state: ListingState, session) -> None:
     if session is None:
         return
     try:
+        metadata = _listing_metadata(state)
         stmt = (
             pg_insert(listings)
             .values(
@@ -46,17 +47,37 @@ async def _persist_listing(state: ListingState, session) -> None:
                 concept_id=state["concept_id"],
                 store_id=state["store_id"],
                 state=state.get("current_state", "concept_ingested"),
-                metadata={},
+                metadata=metadata,
             )
             .on_conflict_do_update(
                 index_elements=["listing_id"],
-                set_={"state": state.get("current_state")},
+                set_={
+                    "state": state.get("current_state"),
+                    "metadata": metadata,
+                },
             )
         )
         await session.execute(stmt)
         await session.commit()
     except Exception as exc:
         log.warning("workflow.db.persist_failed", error=str(exc))
+
+
+def _listing_metadata(state: ListingState) -> dict:
+    keys = [
+        "concept_data",
+        "design_spec",
+        "rendered_asset_url",
+        "seo_data",
+        "policy_decision",
+        "audit_result",
+        "approval_id",
+        "listing_id",
+        "evidence_bundle_id",
+        "error",
+        "hermes_runs",
+    ]
+    return {key: state[key] for key in keys if key in state}
 
 
 def _correlation_id(state: ListingState) -> str:

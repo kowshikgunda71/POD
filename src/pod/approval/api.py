@@ -80,6 +80,82 @@ def _state_for_decision(decision: str) -> str:
 TERMINAL_DECISIONS = {"approve", "reject", "block"}
 
 
+def _row_dict(row: Any | None) -> dict:
+    return dict(row or {})
+
+
+def _metadata_from_listing(listing: dict) -> dict:
+    metadata = listing.get("metadata") or {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _review_packet(approval: dict, listing: dict | None) -> dict:
+    listing = listing or {}
+    metadata = _metadata_from_listing(listing)
+    concept_data = metadata.get("concept_data") or {}
+    design_spec = metadata.get("design_spec") or {}
+    seo_data = metadata.get("seo_data") or {}
+    policy_decision = metadata.get("policy_decision") or {}
+    audit_result = metadata.get("audit_result") or {}
+
+    title = seo_data.get("title") or concept_data.get("title")
+    tags = seo_data.get("tags") or concept_data.get("tags") or []
+    preview_url = metadata.get("rendered_asset_url")
+    workflow_state = listing.get("state")
+    policy = policy_decision.get("decision")
+    audit_readiness = audit_result.get("readiness")
+
+    risks: list[str] = []
+    if not preview_url or preview_url == "pending":
+        risks.append("missing_preview")
+    if not title:
+        risks.append("missing_title")
+    if not tags:
+        risks.append("missing_tags")
+    if policy in {"fail", "review"}:
+        risks.append(f"policy_{policy}")
+    if audit_readiness and audit_readiness != "approve_ready":
+        risks.append(f"audit_{audit_readiness}")
+    if workflow_state == "dead_letter":
+        risks.append("workflow_dead_letter")
+
+    if workflow_state == "dead_letter" or policy == "fail":
+        recommended_action = "block"
+    elif risks:
+        recommended_action = "review"
+    elif approval.get("decision") is None:
+        recommended_action = "approve"
+    else:
+        recommended_action = "decided"
+
+    return {
+        "concept_id": approval.get("concept_id") or listing.get("concept_id"),
+        "workflow_state": workflow_state,
+        "preview_url": preview_url,
+        "listing_title": title,
+        "tags": tags,
+        "product_type": design_spec.get("product_type"),
+        "template_id": design_spec.get("template_id"),
+        "policy_decision": policy,
+        "policy_rationale": policy_decision.get("rationale"),
+        "audit_readiness": audit_readiness,
+        "risks": risks,
+        "recommended_action": recommended_action,
+    }
+
+
+def _labeled_columns(table, prefix: str):
+    return [column.label(f"{prefix}{column.name}") for column in table.c]
+
+
+def _unprefix_row(row: dict, prefix: str) -> dict:
+    return {
+        key.removeprefix(prefix): value
+        for key, value in row.items()
+        if key.startswith(prefix)
+    }
+
+
 def _approval_request_statement(
     approval_id: str,
     concept_id: str,
@@ -330,20 +406,25 @@ async def list_approvals(
     if db_session is None:
         return {"pending_approvals": [], "total": 0}
 
-    rows = (
-        (
-            await db_session.execute(
-                select(approvals)
-                .where(approvals.c.decision.is_(None))
-                .order_by(approvals.c.requested_at.asc())
-                .limit(limit)
-            )
+    result = await db_session.execute(
+        select(
+            *_labeled_columns(approvals, "approval_"),
+            *_labeled_columns(listings, "listing_"),
         )
-        .mappings()
-        .all()
+        .join(listings, listings.c.concept_id == approvals.c.concept_id)
+        .where(approvals.c.decision.is_(None))
+        .where(listings.c.store_id == store_id)
+        .order_by(approvals.c.requested_at.asc())
+        .limit(limit)
     )
+    rows = result.mappings().all()
 
-    items = [dict(r) for r in rows]
+    items = []
+    for row in rows:
+        row_dict = dict(row)
+        approval = _unprefix_row(row_dict, "approval_")
+        listing = _unprefix_row(row_dict, "listing_")
+        items.append({**approval, "review_packet": _review_packet(approval, listing)})
     return {"pending_approvals": items, "total": len(items), "store_id": store_id}
 
 
@@ -359,7 +440,7 @@ async def get_approval(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable"
         )
 
-    row = (
+    approval_row = (
         (
             await db_session.execute(
                 select(approvals).where(approvals.c.concept_id == concept_id)
@@ -369,11 +450,26 @@ async def get_approval(
         .first()
     )
 
-    if row is None:
+    if approval_row is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="approval not found"
         )
-    return dict(row)
+    listing_row = (
+        (
+            await db_session.execute(
+                select(listings).where(listings.c.concept_id == concept_id)
+            )
+        )
+        .mappings()
+        .first()
+    )
+    approval = _row_dict(approval_row)
+    listing = _row_dict(listing_row)
+    return {
+        **approval,
+        "listing": listing or None,
+        "review_packet": _review_packet(approval, listing),
+    }
 
 
 @app.get("/operator/listings", dependencies=[Depends(_require_internal_token)])

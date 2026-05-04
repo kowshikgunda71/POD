@@ -6,6 +6,7 @@ from pod.workflows.state import ListingState
 from pod.workflows.graph import build_graph
 from pod.contracts.hermes import HermesOutput
 from pod.workflows.nodes import (
+    _listing_metadata,
     approval_node,
     design_brief_node,
     publish_node,
@@ -40,6 +41,34 @@ def _hermes_output(result: dict, escalation_recommended: bool = False) -> Hermes
         latency_ms=10,
         cost_usd=0.001,
     )
+
+
+def test_listing_metadata_keeps_owner_review_context():
+    metadata = _listing_metadata(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            concept_data={"title": "Billable Hours"},
+            design_spec={"product_type": "mug"},
+            rendered_asset_url="https://r2.example/preview.png",
+            seo_data={"title": "Billable Hours Mug", "tags": ["lawyer"]},
+            policy_decision={"decision": "pass"},
+            audit_result={"readiness": "approve_ready"},
+            approval_id="approval:concept-1",
+            hermes_runs=[{"node": "research", "confidence_score": 0.9}],
+        )
+    )
+
+    assert metadata == {
+        "concept_data": {"title": "Billable Hours"},
+        "design_spec": {"product_type": "mug"},
+        "rendered_asset_url": "https://r2.example/preview.png",
+        "seo_data": {"title": "Billable Hours Mug", "tags": ["lawyer"]},
+        "policy_decision": {"decision": "pass"},
+        "audit_result": {"readiness": "approve_ready"},
+        "approval_id": "approval:concept-1",
+        "hermes_runs": [{"node": "research", "confidence_score": 0.9}],
+    }
 
 
 @contextlib.asynccontextmanager

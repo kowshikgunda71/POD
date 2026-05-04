@@ -46,10 +46,13 @@ class FakeDbSession:
         self.commits = 0
         self.rollbacks = 0
         self.execute_result = None
+        self.execute_results = []
         self.commit_error = None
 
     async def execute(self, statement):
         self.statements.append(statement)
+        if self.execute_results:
+            return self.execute_results.pop(0)
         return self.execute_result
 
     async def commit(self):
@@ -70,6 +73,25 @@ class FakeDbSession:
 class FakeExecuteResult:
     def __init__(self, rowcount: int):
         self.rowcount = rowcount
+
+
+class FakeMappings:
+    def __init__(self, rows: list[dict]):
+        self.rows = rows
+
+    def first(self):
+        return self.rows[0] if self.rows else None
+
+    def all(self):
+        return self.rows
+
+
+class FakeMappingsResult:
+    def __init__(self, rows: list[dict]):
+        self.rows = rows
+
+    def mappings(self):
+        return FakeMappings(self.rows)
 
 
 @pytest.fixture
@@ -424,6 +446,120 @@ async def test_callback_returns_404_when_approval_is_missing(fake_db):
     assert response.json() == {"detail": "pending approval not found"}
     assert fake_db.commits == 0
     assert fake_db.rollbacks == 1
+
+
+@pytest.mark.asyncio
+async def test_get_approval_returns_owner_review_packet(fake_db):
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "design_version_id": "design-v1",
+                    "thread_id": "thread-1",
+                    "decision": None,
+                    "decided_by": None,
+                }
+            ]
+        ),
+        FakeMappingsResult(
+            [
+                {
+                    "listing_id": "listing-1",
+                    "concept_id": "concept-1",
+                    "store_id": "store-1",
+                    "state": "approval_requested",
+                    "metadata": {
+                        "rendered_asset_url": "https://r2.example/preview.png",
+                        "seo_data": {
+                            "title": "Billable Hours Mug",
+                            "tags": ["lawyer", "coffee"],
+                        },
+                        "design_spec": {
+                            "product_type": "mug",
+                            "template_id": "design-v1",
+                        },
+                        "policy_decision": {
+                            "decision": "pass",
+                            "rationale": "clean",
+                        },
+                        "audit_result": {"readiness": "approve_ready"},
+                    },
+                }
+            ]
+        ),
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            "/operator/approvals/concept-1",
+            headers={"X-Token": "test-token"},
+        )
+
+    assert response.status_code == 200
+    packet = response.json()["review_packet"]
+    assert packet == {
+        "concept_id": "concept-1",
+        "workflow_state": "approval_requested",
+        "preview_url": "https://r2.example/preview.png",
+        "listing_title": "Billable Hours Mug",
+        "tags": ["lawyer", "coffee"],
+        "product_type": "mug",
+        "template_id": "design-v1",
+        "policy_decision": "pass",
+        "policy_rationale": "clean",
+        "audit_readiness": "approve_ready",
+        "risks": [],
+        "recommended_action": "approve",
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_approvals_includes_review_packet_summary(fake_db):
+    fake_db.execute_result = FakeMappingsResult(
+        [
+            {
+                "approval_approval_id": "approval:concept-1",
+                "approval_concept_id": "concept-1",
+                "approval_design_version_id": "design-v1",
+                "approval_thread_id": "thread-1",
+                "approval_decision": None,
+                "listing_listing_id": "listing-1",
+                "listing_concept_id": "concept-1",
+                "listing_store_id": "store-1",
+                "listing_state": "approval_requested",
+                "listing_metadata": {
+                    "rendered_asset_url": None,
+                    "seo_data": {},
+                    "policy_decision": {"decision": "review"},
+                    "audit_result": {"readiness": "needs_edits"},
+                },
+            }
+        ]
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            "/operator/approvals",
+            params={"store_id": "store-1"},
+            headers={"X-Token": "test-token"},
+        )
+
+    assert response.status_code == 200
+    packet = response.json()["pending_approvals"][0]["review_packet"]
+    assert packet["recommended_action"] == "review"
+    assert packet["risks"] == [
+        "missing_preview",
+        "missing_title",
+        "missing_tags",
+        "policy_review",
+        "audit_needs_edits",
+    ]
 
 
 @pytest.mark.asyncio
