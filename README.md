@@ -77,6 +77,34 @@ curl -X POST http://localhost:8000/approvals/send \
   }'
 ```
 
+Create an owner edit draft for a pending approval:
+
+```bash
+curl -X POST http://localhost:8000/operator/approvals/concept-1/edit-draft \
+  -H "Content-Type: application/json" \
+  -H "X-Token: docker-local-token" \
+  -d '{
+    "requested_by": "daisy",
+    "edit_intent": "Make SEO title clearer and add gift tags",
+    "manual_patch": {
+      "seo_data": {
+        "title": "Billable Hours Lawyer Mug",
+        "tags": ["lawyer", "legal humor", "gift"]
+      }
+    },
+    "agent_assist": true
+  }'
+```
+
+Submit an edit draft back to the approval packet:
+
+```bash
+curl -X POST http://localhost:8000/operator/approvals/concept-1/edit-draft/<draft_id>/submit \
+  -H "Content-Type: application/json" \
+  -H "X-Token: docker-local-token" \
+  -d '{"submitted_by": "daisy"}'
+```
+
 ## Workflow Runner
 
 Start a listing workflow:

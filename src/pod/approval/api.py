@@ -1,6 +1,8 @@
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any
+import json
+import uuid
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
@@ -12,9 +14,16 @@ import structlog
 
 from pod.adapters.telegram import TelegramClient
 from pod.config import Settings
-from pod.db import approvals, listings, make_engine, make_session_factory
+from pod.db import (
+    approvals,
+    listings,
+    make_engine,
+    make_session_factory,
+    owner_edit_drafts,
+)
 from pod.observability.health import check_database, readiness, required_check
 from pod.observability.logging import install_request_logging
+from pod.policy.engine import check_policy
 
 app = FastAPI(title="POD Approval Surface")
 install_request_logging(app, service_name="approval-api")
@@ -89,6 +98,14 @@ def _metadata_from_listing(listing: dict) -> dict:
     return metadata if isinstance(metadata, dict) else {}
 
 
+def _string_list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, list | tuple | set):
+        return [str(item) for item in value if item]
+    return []
+
+
 def _review_packet(approval: dict, listing: dict | None) -> dict:
     listing = listing or {}
     metadata = _metadata_from_listing(listing)
@@ -99,7 +116,7 @@ def _review_packet(approval: dict, listing: dict | None) -> dict:
     audit_result = metadata.get("audit_result") or {}
 
     title = seo_data.get("title") or concept_data.get("title")
-    tags = seo_data.get("tags") or concept_data.get("tags") or []
+    tags = _string_list(seo_data.get("tags")) or _string_list(concept_data.get("tags"))
     preview_url = metadata.get("rendered_asset_url")
     workflow_state = listing.get("state")
     policy = policy_decision.get("decision")
@@ -142,6 +159,171 @@ def _review_packet(approval: dict, listing: dict | None) -> dict:
         "risks": risks,
         "recommended_action": recommended_action,
     }
+
+
+def _deep_merge(base: dict, patch: dict) -> dict:
+    merged = dict(base)
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _flatten(value: dict, prefix: str = "") -> dict[str, Any]:
+    flattened: dict[str, Any] = {}
+    for key, item in value.items():
+        path = f"{prefix}.{key}" if prefix else key
+        if isinstance(item, dict):
+            flattened.update(_flatten(item, path))
+        else:
+            flattened[path] = item
+    return flattened
+
+
+def _metadata_diff(before: dict, after: dict) -> dict[str, dict[str, Any]]:
+    before_flat = _flatten(before)
+    after_flat = _flatten(after)
+    diff = {}
+    for key in sorted(before_flat.keys() | after_flat.keys()):
+        old = before_flat.get(key)
+        new = after_flat.get(key)
+        if old != new:
+            diff[key] = {"old": old, "new": new}
+    return diff
+
+
+def _policy_and_audit_for_owner_edit(metadata: dict) -> tuple[dict, dict]:
+    concept_data = metadata.get("concept_data") or {}
+    design_spec = metadata.get("design_spec") or {}
+    seo_data = metadata.get("seo_data") or {}
+    content = " ".join(
+        filter(
+            None,
+            [
+                str(seo_data.get("title", "")),
+                str(concept_data.get("title", "")),
+                str(concept_data.get("description", "")),
+                str(design_spec.get("product_type", "")),
+            ],
+        )
+    )
+    tags = (
+        _string_list(concept_data.get("tags"))
+        + _string_list(design_spec.get("tags"))
+        + _string_list(seo_data.get("tags"))
+    )
+    result = check_policy(content, tags)
+    policy_decision = {
+        "decision": result.decision,
+        "rationale": result.rationale,
+        "checked_rules": result.checked_rules,
+    }
+
+    risks = []
+    if not metadata.get("rendered_asset_url"):
+        risks.append("missing_preview")
+    if not (seo_data.get("title") or concept_data.get("title")):
+        risks.append("missing_title")
+    if not (seo_data.get("tags") or concept_data.get("tags")):
+        risks.append("missing_tags")
+    if result.decision == "fail":
+        readiness = "block_recommended"
+    elif result.decision == "review" or risks:
+        readiness = "needs_owner_review"
+    else:
+        readiness = "approve_ready"
+
+    return policy_decision, {
+        "readiness": readiness,
+        "summary": "Owner edit draft submitted; review revised approval packet.",
+        "blocking_issues": risks if readiness == "block_recommended" else [],
+        "warnings": risks if readiness != "block_recommended" else [],
+    }
+
+
+async def _agent_patch_for_owner_edit(
+    *,
+    concept_id: str,
+    edit_intent: str,
+    manual_patch: dict,
+    base_metadata: dict,
+    store_id: str,
+) -> tuple[dict, dict]:
+    try:
+        from pod.contracts.hermes import HermesInput
+        from pod.hermes.invoke import invoke
+
+        prompt_context = json.dumps(
+            {
+                "concept_id": concept_id,
+                "edit_intent": edit_intent,
+                "manual_patch": manual_patch,
+                "base_metadata": base_metadata,
+            },
+            default=str,
+        )
+        output = await invoke(
+            HermesInput(
+                role="operator_concierge",
+                task_prompt=(
+                    "Create a conservative owner-edit patch for this approval. "
+                    "Return JSON with keys proposed_patch, questions, risk_notes. "
+                    "Do not approve, publish, or mutate external systems.\n"
+                    + prompt_context
+                ),
+                store_id=store_id,
+                correlation_id=f"owner-edit:{concept_id}",
+                skill_refs=["approval_concierge", "structured_output_enforcer"],
+            )
+        )
+        result = output.result if isinstance(output.result, dict) else {}
+        proposed_patch = result.get("proposed_patch")
+        return proposed_patch if isinstance(proposed_patch, dict) else {}, {
+            "status": "ok",
+            "confidence_score": output.confidence_score,
+            "questions": result.get("questions", []),
+            "risk_notes": result.get("risk_notes", []),
+        }
+    except Exception as exc:
+        log.warning(
+            "owner_edit.agent_assist_failed",
+            concept_id=concept_id,
+            error=str(exc),
+        )
+        return {}, {"status": "failed", "error": str(exc)}
+
+
+async def _approval_and_listing(concept_id: str, db_session: Any) -> tuple[dict, dict]:
+    approval_row = (
+        (
+            await db_session.execute(
+                select(approvals).where(approvals.c.concept_id == concept_id)
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if approval_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="approval not found"
+        )
+
+    listing_row = (
+        (
+            await db_session.execute(
+                select(listings).where(listings.c.concept_id == concept_id)
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if listing_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="listing not found"
+        )
+    return _row_dict(approval_row), _row_dict(listing_row)
 
 
 def _labeled_columns(table, prefix: str):
@@ -397,6 +579,17 @@ class OperatorDecideRequest(BaseModel):
     decided_by: str = Field(min_length=1)
 
 
+class OwnerEditDraftRequest(BaseModel):
+    requested_by: str = Field(min_length=1)
+    edit_intent: str = Field(min_length=1)
+    manual_patch: dict[str, Any] = Field(default_factory=dict)
+    agent_assist: bool = True
+
+
+class OwnerEditSubmitRequest(BaseModel):
+    submitted_by: str = Field(min_length=1)
+
+
 @app.get("/operator/approvals", dependencies=[Depends(_require_internal_token)])
 async def list_approvals(
     store_id: str = Query(...),
@@ -440,31 +633,7 @@ async def get_approval(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable"
         )
 
-    approval_row = (
-        (
-            await db_session.execute(
-                select(approvals).where(approvals.c.concept_id == concept_id)
-            )
-        )
-        .mappings()
-        .first()
-    )
-
-    if approval_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="approval not found"
-        )
-    listing_row = (
-        (
-            await db_session.execute(
-                select(listings).where(listings.c.concept_id == concept_id)
-            )
-        )
-        .mappings()
-        .first()
-    )
-    approval = _row_dict(approval_row)
-    listing = _row_dict(listing_row)
+    approval, listing = await _approval_and_listing(concept_id, db_session)
     return {
         **approval,
         "listing": listing or None,
@@ -494,6 +663,165 @@ async def list_listings(
         "total": len(items),
         "store_id": store_id,
         "state_filter": state,
+    }
+
+
+@app.post(
+    "/operator/approvals/{concept_id}/edit-draft",
+    dependencies=[Depends(_require_internal_token)],
+)
+async def create_owner_edit_draft(
+    concept_id: str,
+    request: OwnerEditDraftRequest,
+    db_session: Any | None = Depends(get_db_session),
+) -> dict:
+    if db_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable"
+        )
+
+    approval, listing = await _approval_and_listing(concept_id, db_session)
+    if approval.get("decision") is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="approval already decided",
+        )
+
+    base_metadata = _metadata_from_listing(listing)
+    agent_patch, agent = (
+        await _agent_patch_for_owner_edit(
+            concept_id=concept_id,
+            edit_intent=request.edit_intent,
+            manual_patch=request.manual_patch,
+            base_metadata=base_metadata,
+            store_id=listing["store_id"],
+        )
+        if request.agent_assist
+        else ({}, {"status": "skipped"})
+    )
+    merged_metadata = _deep_merge(
+        _deep_merge(base_metadata, agent_patch), request.manual_patch
+    )
+    diff = _metadata_diff(base_metadata, merged_metadata)
+    draft_id = f"owner-edit:{concept_id}:{uuid.uuid4()}"
+    await db_session.execute(
+        owner_edit_drafts.insert().values(
+            draft_id=draft_id,
+            concept_id=concept_id,
+            approval_id=approval["approval_id"],
+            base_listing_id=listing["listing_id"],
+            status="draft",
+            requested_by=request.requested_by,
+            edit_intent=request.edit_intent,
+            manual_patch=request.manual_patch,
+            agent_patch=agent_patch,
+            merged_metadata=merged_metadata,
+            diff=diff,
+        )
+    )
+    await db_session.commit()
+
+    review_listing = {**listing, "metadata": merged_metadata}
+    return {
+        "draft_id": draft_id,
+        "concept_id": concept_id,
+        "status": "draft",
+        "agent": agent,
+        "manual_patch": request.manual_patch,
+        "agent_patch": agent_patch,
+        "diff": diff,
+        "review_packet": _review_packet(approval, review_listing),
+    }
+
+
+@app.post(
+    "/operator/approvals/{concept_id}/edit-draft/{draft_id}/submit",
+    dependencies=[Depends(_require_internal_token)],
+)
+async def submit_owner_edit_draft(
+    concept_id: str,
+    draft_id: str,
+    request: OwnerEditSubmitRequest,
+    db_session: Any | None = Depends(get_db_session),
+) -> dict:
+    if db_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable"
+        )
+
+    approval, listing = await _approval_and_listing(concept_id, db_session)
+    if approval.get("decision") is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="approval already decided",
+        )
+
+    draft_row = (
+        (
+            await db_session.execute(
+                select(owner_edit_drafts)
+                .where(owner_edit_drafts.c.concept_id == concept_id)
+                .where(owner_edit_drafts.c.draft_id == draft_id)
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if draft_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="edit draft not found"
+        )
+    draft = _row_dict(draft_row)
+    if draft.get("status") != "draft":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="edit draft already submitted",
+        )
+
+    metadata = draft["merged_metadata"]
+    policy_decision, audit_result = _policy_and_audit_for_owner_edit(metadata)
+    submitted_metadata = {
+        **metadata,
+        "policy_decision": policy_decision,
+        "audit_result": audit_result,
+        "owner_edit": {
+            "draft_id": draft_id,
+            "requested_by": draft["requested_by"],
+            "submitted_by": request.submitted_by,
+            "edit_intent": draft["edit_intent"],
+            "diff": draft.get("diff") or {},
+        },
+    }
+    await db_session.execute(
+        listings.update()
+        .where(listings.c.concept_id == concept_id)
+        .values(state="approval_requested", metadata=submitted_metadata)
+    )
+    await db_session.execute(
+        approvals.update()
+        .where(approvals.c.approval_id == approval["approval_id"])
+        .values(
+            design_version_id=draft_id,
+            decision=None,
+            decided_by=None,
+            decided_at=None,
+        )
+    )
+    await db_session.execute(
+        owner_edit_drafts.update()
+        .where(owner_edit_drafts.c.draft_id == draft_id)
+        .values(status="submitted", submitted_at=datetime.now(timezone.utc))
+    )
+    await db_session.commit()
+
+    listing = {**listing, "state": "approval_requested", "metadata": submitted_metadata}
+    approval = {**approval, "design_version_id": draft_id, "decision": None}
+    return {
+        "draft_id": draft_id,
+        "concept_id": concept_id,
+        "status": "submitted",
+        "diff": draft.get("diff") or {},
+        "review_packet": _review_packet(approval, listing),
     }
 
 

@@ -563,6 +563,207 @@ async def test_list_approvals_includes_review_packet_summary(fake_db):
 
 
 @pytest.mark.asyncio
+async def test_create_owner_edit_draft_merges_manual_patch(fake_db):
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "design_version_id": "design-v1",
+                    "thread_id": "thread-1",
+                    "decision": None,
+                    "decided_by": None,
+                }
+            ]
+        ),
+        FakeMappingsResult(
+            [
+                {
+                    "listing_id": "listing-1",
+                    "concept_id": "concept-1",
+                    "store_id": "store-1",
+                    "state": "approval_requested",
+                    "metadata": {
+                        "seo_data": {
+                            "title": "Old Title",
+                            "tags": ["lawyer"],
+                        },
+                        "rendered_asset_url": "https://r2.example/preview.png",
+                        "policy_decision": {"decision": "pass"},
+                        "audit_result": {"readiness": "approve_ready"},
+                    },
+                }
+            ]
+        ),
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/operator/approvals/concept-1/edit-draft",
+            headers={"X-Token": "test-token"},
+            json={
+                "requested_by": "daisy",
+                "edit_intent": "make title clearer",
+                "agent_assist": False,
+                "manual_patch": {"seo_data": {"title": "New Title"}},
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "draft"
+    assert body["agent"] == {"status": "skipped"}
+    assert body["review_packet"]["listing_title"] == "New Title"
+    assert body["diff"] == {"seo_data.title": {"old": "Old Title", "new": "New Title"}}
+    assert "INSERT INTO owner_edit_drafts" in fake_db.sql_for(2)
+    assert fake_db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_create_owner_edit_draft_uses_agent_patch(mocker, fake_db):
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "design_version_id": "design-v1",
+                    "thread_id": "thread-1",
+                    "decision": None,
+                }
+            ]
+        ),
+        FakeMappingsResult(
+            [
+                {
+                    "listing_id": "listing-1",
+                    "concept_id": "concept-1",
+                    "store_id": "store-1",
+                    "state": "approval_requested",
+                    "metadata": {
+                        "seo_data": {"title": "Old Title", "tags": ["lawyer"]},
+                        "rendered_asset_url": "https://r2.example/preview.png",
+                        "policy_decision": {"decision": "pass"},
+                    },
+                }
+            ]
+        ),
+    ]
+
+    class FakeHermesOutput:
+        confidence_score = 0.91
+        result = {
+            "proposed_patch": {"seo_data": {"tags": ["lawyer", "gift"]}},
+            "questions": ["Keep mug?"],
+            "risk_notes": ["No obvious risk"],
+        }
+
+    mocker.patch(
+        "pod.hermes.invoke.invoke",
+        new=AsyncMock(return_value=FakeHermesOutput()),
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/operator/approvals/concept-1/edit-draft",
+            headers={"X-Token": "test-token"},
+            json={
+                "requested_by": "daisy",
+                "edit_intent": "improve tags",
+                "manual_patch": {},
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["agent"]["status"] == "ok"
+    assert body["agent_patch"] == {"seo_data": {"tags": ["lawyer", "gift"]}}
+    assert body["review_packet"]["tags"] == ["lawyer", "gift"]
+
+
+@pytest.mark.asyncio
+async def test_submit_owner_edit_draft_applies_revision_and_refreshes_packet(fake_db):
+    draft_id = "owner-edit:concept-1:draft-1"
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "design_version_id": "design-v1",
+                    "thread_id": "thread-1",
+                    "decision": None,
+                }
+            ]
+        ),
+        FakeMappingsResult(
+            [
+                {
+                    "listing_id": "listing-1",
+                    "concept_id": "concept-1",
+                    "store_id": "store-1",
+                    "state": "approval_requested",
+                    "metadata": {
+                        "seo_data": {"title": "Old Title", "tags": ["lawyer"]},
+                        "rendered_asset_url": "https://r2.example/preview.png",
+                    },
+                }
+            ]
+        ),
+        FakeMappingsResult(
+            [
+                {
+                    "draft_id": draft_id,
+                    "concept_id": "concept-1",
+                    "approval_id": "approval:concept-1",
+                    "base_listing_id": "listing-1",
+                    "status": "draft",
+                    "requested_by": "daisy",
+                    "edit_intent": "clearer SEO",
+                    "merged_metadata": {
+                        "seo_data": {
+                            "title": "New Title",
+                            "tags": ["lawyer", "gift"],
+                        },
+                        "rendered_asset_url": "https://r2.example/preview.png",
+                    },
+                    "diff": {
+                        "seo_data.title": {
+                            "old": "Old Title",
+                            "new": "New Title",
+                        }
+                    },
+                }
+            ]
+        ),
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            f"/operator/approvals/concept-1/edit-draft/{draft_id}/submit",
+            headers={"X-Token": "test-token"},
+            json={"submitted_by": "daisy"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "submitted"
+    assert body["review_packet"]["listing_title"] == "New Title"
+    assert body["review_packet"]["recommended_action"] == "approve"
+    assert "UPDATE listings" in fake_db.sql_for(3)
+    assert "UPDATE approvals" in fake_db.sql_for(4)
+    assert "UPDATE owner_edit_drafts" in fake_db.sql_for(5)
+    assert fake_db.commits == 1
+
+
+@pytest.mark.asyncio
 async def test_health_returns_ok(fake_telegram):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
