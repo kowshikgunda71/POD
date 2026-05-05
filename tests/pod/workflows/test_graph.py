@@ -55,6 +55,7 @@ def test_listing_metadata_keeps_owner_review_context():
             policy_decision={"decision": "pass"},
             audit_result={"readiness": "approve_ready"},
             approval_id="approval:concept-1",
+            owner_edit={"draft_id": "owner-edit:concept-1:draft-1"},
             hermes_runs=[{"node": "research", "confidence_score": 0.9}],
         )
     )
@@ -67,6 +68,7 @@ def test_listing_metadata_keeps_owner_review_context():
         "policy_decision": {"decision": "pass"},
         "audit_result": {"readiness": "approve_ready"},
         "approval_id": "approval:concept-1",
+        "owner_edit": {"draft_id": "owner-edit:concept-1:draft-1"},
         "hermes_runs": [{"node": "research", "confidence_score": 0.9}],
     }
 
@@ -292,3 +294,67 @@ async def test_publish_node_dead_letters_when_evidence_bundle_fails(mocker):
     assert result["current_state"] == "dead_letter"
     assert result["listing_id"] == "corr-1"
     assert result["error"] == "evidence bundle failed: bundle broken"
+
+
+async def test_publish_node_hydrates_latest_listing_metadata_before_bundle(mocker):
+    class FakeMappings:
+        def __init__(self, rows: list[dict]):
+            self.rows = rows
+
+        def first(self):
+            return self.rows[0] if self.rows else None
+
+    class FakeMappingsResult:
+        def mappings(self):
+            return FakeMappings(
+                [
+                    {
+                        "metadata": {
+                            "seo_data": {
+                                "title": "Edited Title",
+                                "tags": ["lawyer", "gift"],
+                            },
+                            "policy_decision": {
+                                "decision": "pass",
+                                "rationale": "edited ok",
+                                "checked_rules": ["no_blocked_terms"],
+                            },
+                            "owner_edit": {"draft_id": "owner-edit:concept-1:draft-1"},
+                        }
+                    }
+                ]
+            )
+
+    class FakeSession:
+        async def execute(self, _statement):
+            return FakeMappingsResult()
+
+    @contextlib.asynccontextmanager
+    async def fake_db():
+        yield FakeSession()
+
+    class FakeBundle:
+        evidence_bundle_id = "bundle-1"
+        bundle_hash = "hash-1"
+
+    build_bundle = mocker.patch(
+        "pod.workflows.nodes.build_bundle",
+        return_value=FakeBundle(),
+    )
+    mocker.patch("pod.workflows.nodes._node_db", fake_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+
+    result = await publish_node(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            correlation_id="corr-1",
+            seo_data={"title": "Old Title"},
+            policy_decision={"decision": "pass", "rationale": "old ok"},
+        )
+    )
+
+    assert result["current_state"] == "published"
+    assert result["seo_data"] == {"title": "Edited Title", "tags": ["lawyer", "gift"]}
+    assert result["owner_edit"] == {"draft_id": "owner-edit:concept-1:draft-1"}
+    assert build_bundle.call_args.kwargs["policy_decision"].rationale == "edited ok"

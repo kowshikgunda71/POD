@@ -84,6 +84,7 @@ owner_edit_drafts = Table(
     Column("concept_id", String, nullable=False, index=True),
     Column("approval_id", String, nullable=False),
     Column("base_listing_id", String, nullable=False),
+    Column("base_design_version_id", String, nullable=False),
     Column("status", String, nullable=False),
     Column("requested_by", String, nullable=False),
     Column("edit_intent", String, nullable=False),

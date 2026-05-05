@@ -194,6 +194,13 @@ def _metadata_diff(before: dict, after: dict) -> dict[str, dict[str, Any]]:
     return diff
 
 
+def _raise_stale_edit_draft() -> None:
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="edit draft is stale; create a new draft from the latest approval packet",
+    )
+
+
 def _policy_and_audit_for_owner_edit(metadata: dict) -> tuple[dict, dict]:
     concept_data = metadata.get("concept_data") or {}
     design_spec = metadata.get("design_spec") or {}
@@ -710,6 +717,7 @@ async def create_owner_edit_draft(
             concept_id=concept_id,
             approval_id=approval["approval_id"],
             base_listing_id=listing["listing_id"],
+            base_design_version_id=approval["design_version_id"],
             status="draft",
             requested_by=request.requested_by,
             edit_intent=request.edit_intent,
@@ -777,6 +785,12 @@ async def submit_owner_edit_draft(
             status_code=status.HTTP_409_CONFLICT,
             detail="edit draft already submitted",
         )
+    if (
+        draft.get("approval_id") != approval["approval_id"]
+        or draft.get("base_listing_id") != listing["listing_id"]
+        or draft.get("base_design_version_id") != approval["design_version_id"]
+    ):
+        _raise_stale_edit_draft()
 
     metadata = draft["merged_metadata"]
     policy_decision, audit_result = _policy_and_audit_for_owner_edit(metadata)
@@ -795,6 +809,7 @@ async def submit_owner_edit_draft(
     await db_session.execute(
         listings.update()
         .where(listings.c.concept_id == concept_id)
+        .where(listings.c.listing_id == listing["listing_id"])
         .values(state="approval_requested", metadata=submitted_metadata)
     )
     await db_session.execute(
@@ -810,7 +825,15 @@ async def submit_owner_edit_draft(
     await db_session.execute(
         owner_edit_drafts.update()
         .where(owner_edit_drafts.c.draft_id == draft_id)
+        .where(owner_edit_drafts.c.status == "draft")
         .values(status="submitted", submitted_at=datetime.now(timezone.utc))
+    )
+    await db_session.execute(
+        owner_edit_drafts.update()
+        .where(owner_edit_drafts.c.concept_id == concept_id)
+        .where(owner_edit_drafts.c.draft_id != draft_id)
+        .where(owner_edit_drafts.c.status == "draft")
+        .values(status="superseded")
     )
     await db_session.commit()
 

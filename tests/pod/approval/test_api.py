@@ -619,6 +619,7 @@ async def test_create_owner_edit_draft_merges_manual_patch(fake_db):
     assert body["review_packet"]["listing_title"] == "New Title"
     assert body["diff"] == {"seo_data.title": {"old": "Old Title", "new": "New Title"}}
     assert "INSERT INTO owner_edit_drafts" in fake_db.sql_for(2)
+    assert fake_db.params_for(2)["base_design_version_id"] == "design-v1"
     assert fake_db.commits == 1
 
 
@@ -722,6 +723,7 @@ async def test_submit_owner_edit_draft_applies_revision_and_refreshes_packet(fak
                     "concept_id": "concept-1",
                     "approval_id": "approval:concept-1",
                     "base_listing_id": "listing-1",
+                    "base_design_version_id": "design-v1",
                     "status": "draft",
                     "requested_by": "daisy",
                     "edit_intent": "clearer SEO",
@@ -760,7 +762,75 @@ async def test_submit_owner_edit_draft_applies_revision_and_refreshes_packet(fak
     assert "UPDATE listings" in fake_db.sql_for(3)
     assert "UPDATE approvals" in fake_db.sql_for(4)
     assert "UPDATE owner_edit_drafts" in fake_db.sql_for(5)
+    assert "UPDATE owner_edit_drafts" in fake_db.sql_for(6)
     assert fake_db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_submit_owner_edit_draft_rejects_stale_base_version(fake_db):
+    draft_id = "owner-edit:concept-1:draft-1"
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "design_version_id": "owner-edit:concept-1:newer-draft",
+                    "thread_id": "thread-1",
+                    "decision": None,
+                }
+            ]
+        ),
+        FakeMappingsResult(
+            [
+                {
+                    "listing_id": "listing-1",
+                    "concept_id": "concept-1",
+                    "store_id": "store-1",
+                    "state": "approval_requested",
+                    "metadata": {
+                        "seo_data": {"title": "Newer Title", "tags": ["lawyer"]},
+                        "rendered_asset_url": "https://r2.example/preview.png",
+                    },
+                }
+            ]
+        ),
+        FakeMappingsResult(
+            [
+                {
+                    "draft_id": draft_id,
+                    "concept_id": "concept-1",
+                    "approval_id": "approval:concept-1",
+                    "base_listing_id": "listing-1",
+                    "base_design_version_id": "design-v1",
+                    "status": "draft",
+                    "requested_by": "daisy",
+                    "edit_intent": "old edit",
+                    "merged_metadata": {
+                        "seo_data": {"title": "Old Draft", "tags": ["lawyer"]},
+                        "rendered_asset_url": "https://r2.example/preview.png",
+                    },
+                    "diff": {},
+                }
+            ]
+        ),
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            f"/operator/approvals/concept-1/edit-draft/{draft_id}/submit",
+            headers={"X-Token": "test-token"},
+            json={"submitted_by": "daisy"},
+        )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "edit draft is stale; create a new draft from the latest approval packet"
+    )
+    assert fake_db.commits == 0
+    assert len(fake_db.statements) == 3
 
 
 @pytest.mark.asyncio

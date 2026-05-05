@@ -1,10 +1,11 @@
 import contextlib
 import json
 from datetime import datetime, timezone
-from typing import AsyncIterator
+from typing import AsyncIterator, cast
 
 import httpx
 import structlog
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from pod.contracts.evidence import BundleTimestamps, PolicyDecision
@@ -16,6 +17,21 @@ from pod.policy.engine import check_policy
 from pod.workflows.state import ListingState
 
 log = structlog.get_logger()
+
+PERSISTED_METADATA_KEYS = [
+    "concept_data",
+    "design_spec",
+    "rendered_asset_url",
+    "seo_data",
+    "policy_decision",
+    "audit_result",
+    "approval_id",
+    "listing_id",
+    "evidence_bundle_id",
+    "error",
+    "hermes_runs",
+    "owner_edit",
+]
 
 
 @contextlib.asynccontextmanager
@@ -64,20 +80,52 @@ async def _persist_listing(state: ListingState, session) -> None:
 
 
 def _listing_metadata(state: ListingState) -> dict:
-    keys = [
-        "concept_data",
-        "design_spec",
-        "rendered_asset_url",
-        "seo_data",
-        "policy_decision",
-        "audit_result",
-        "approval_id",
-        "listing_id",
-        "evidence_bundle_id",
-        "error",
-        "hermes_runs",
-    ]
-    return {key: state[key] for key in keys if key in state}
+    return {key: state[key] for key in PERSISTED_METADATA_KEYS if key in state}
+
+
+async def _state_with_latest_listing_metadata(
+    state: ListingState, session
+) -> ListingState:
+    concept_id = state.get("concept_id")
+    if session is None or not concept_id:
+        return state
+    listing_id = (
+        state.get("listing_id")
+        or state.get("correlation_id")
+        or state.get("concept_id")
+    )
+    try:
+        row = (
+            (
+                await session.execute(
+                    select(listings.c.metadata)
+                    .where(listings.c.concept_id == concept_id)
+                    .where(listings.c.listing_id == listing_id)
+                )
+            )
+            .mappings()
+            .first()
+        )
+    except Exception as exc:
+        log.warning(
+            "workflow.publish.metadata_hydrate_failed",
+            concept_id=state.get("concept_id"),
+            error=str(exc),
+        )
+        return state
+
+    metadata = (row or {}).get("metadata") or {}
+    if not isinstance(metadata, dict):
+        return state
+    return cast(
+        ListingState,
+        {
+            **state,
+            **{
+                key: metadata[key] for key in PERSISTED_METADATA_KEYS if key in metadata
+            },
+        },
+    )
 
 
 def _correlation_id(state: ListingState) -> str:
@@ -326,6 +374,9 @@ async def approval_node(state: ListingState) -> ListingState:
 
 async def publish_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="publish", concept_id=state.get("concept_id"))
+    async with _node_db() as session:
+        state = await _state_with_latest_listing_metadata(state, session)
+
     now = datetime.now(timezone.utc)
     listing_id = state.get("correlation_id") or state["concept_id"]
 
