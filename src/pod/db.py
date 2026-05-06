@@ -10,8 +10,11 @@ from sqlalchemy import (
     JSON,
     func,
 )
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 metadata = MetaData()
 
@@ -101,5 +104,5 @@ def make_engine(database_url: str):
     return create_async_engine(database_url, echo=False, pool_pre_ping=True)
 
 
-def make_session_factory(engine):
-    return sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+def make_session_factory(engine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(engine, expire_on_commit=False)

@@ -1,7 +1,7 @@
 import contextlib
 import json
 from datetime import datetime, timezone
-from typing import AsyncIterator, cast
+from typing import AsyncGenerator, cast
 
 import httpx
 import structlog
@@ -35,12 +35,11 @@ PERSISTED_METADATA_KEYS = [
 
 
 @contextlib.asynccontextmanager
-async def _node_db() -> AsyncIterator:
-    """Yield an async DB session, or None when config/DB is unavailable."""
+async def _node_db() -> AsyncGenerator:
     try:
         from pod.config import Settings
 
-        settings = Settings()
+        settings = Settings()  # pyright: ignore[reportCallIssue]
     except Exception:
         yield None
         return
@@ -162,21 +161,27 @@ def _next_state_after_hermes(
     role = _NODE_ROLES[node]
     if output.escalation_recommended:
         message = output.result.get("message") or output.reasoning_summary
-        return {
+        return cast(
+            ListingState,
+            {
+                **state,
+                payload_key: output.result,
+                "hermes_runs": _append_hermes_run(state, node, output),
+                "current_state": "dead_letter",
+                "error": f"Hermes {role} escalated: {message}",
+            },
+        )
+
+    return cast(
+        ListingState,
+        {
             **state,
             payload_key: output.result,
             "hermes_runs": _append_hermes_run(state, node, output),
-            "current_state": "dead_letter",
-            "error": f"Hermes {role} escalated: {message}",
-        }
-
-    return {
-        **state,
-        payload_key: output.result,
-        "hermes_runs": _append_hermes_run(state, node, output),
-        "current_state": success_state,
-        "error": None,
-    }
+            "current_state": success_state,
+            "error": None,
+        },
+    )
 
 
 _NODE_ROLES = {
@@ -244,7 +249,7 @@ async def design_brief_node(state: ListingState) -> ListingState:
 
 async def render_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="render", concept_id=state.get("concept_id"))
-    new_state = {**state, "current_state": "design_rendered"}
+    new_state: ListingState = cast(ListingState, {**state, "current_state": "design_rendered"})
     async with _node_db() as session:
         await _persist_listing(new_state, session)
     return new_state
@@ -325,7 +330,7 @@ async def approval_node(state: ListingState) -> ListingState:
     try:
         from pod.config import Settings
 
-        settings = Settings()
+        settings = Settings()  # pyright: ignore[reportCallIssue]
         if not settings.telegram_chat_id or not settings.approval_api_url:
             raise RuntimeError("approval delivery not configured")
 

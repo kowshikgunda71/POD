@@ -45,7 +45,7 @@ class ApprovalCallbackRequest(BaseModel):
 
 
 def get_settings() -> Settings:
-    return Settings()
+    return Settings()  # pyright: ignore[reportCallIssue]
 
 
 def get_telegram_client(settings: Settings = Depends(get_settings)) -> TelegramClient:

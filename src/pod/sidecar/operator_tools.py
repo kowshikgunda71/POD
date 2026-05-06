@@ -165,7 +165,7 @@ def _operator_api_headers() -> dict[str, str]:
     try:
         from pod.config import Settings
 
-        return {"X-Token": Settings().internal_api_token}
+        return {"X-Token": Settings().internal_api_token}  # pyright: ignore[reportCallIssue]
     except Exception:
         return {}
 
@@ -174,7 +174,7 @@ def _operator_api_base() -> str:
     try:
         from pod.config import Settings
 
-        return Settings().approval_api_url
+        return Settings().approval_api_url  # pyright: ignore[reportCallIssue]
     except Exception:
         return "http://localhost:8000"
 

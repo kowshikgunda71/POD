@@ -2,6 +2,7 @@ import hashlib
 import httpx
 import structlog
 from datetime import datetime, timezone
+from typing import Literal
 from pod.contracts.evidence import (
     EvidenceBundle,
     ApprovalRecord,
@@ -25,7 +26,7 @@ async def build_bundle(
     concept_id: str,
     store_id: str,
     listing_id: str,
-    marketplace: str,
+    marketplace: Literal["etsy", "printify"],
     approval_chain: list[ApprovalRecord],
     asset_urls: list[str],
     policy_decision: PolicyDecision,

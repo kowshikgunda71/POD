@@ -71,7 +71,7 @@ class ApprovalBot:
 
 
 def build_bot_from_settings(approval_api_url: str | None = None) -> ApprovalBot:
-    settings = Settings()
+    settings = Settings()  # pyright: ignore[reportCallIssue]
     return ApprovalBot(
         telegram=TelegramClient(settings.telegram_bot_token),
         approval_api_url=approval_api_url or settings.approval_api_url,

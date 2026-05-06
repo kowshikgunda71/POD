@@ -13,7 +13,7 @@ install_request_logging(app, service_name="hermes-api")
 
 
 def get_settings() -> Settings:
-    return Settings()
+    return Settings()  # pyright: ignore[reportCallIssue]
 
 
 def _require_internal_token(

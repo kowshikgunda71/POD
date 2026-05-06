@@ -17,9 +17,12 @@ ListingStateValue = Literal[
 ]
 
 
-class ListingState(TypedDict, total=False):
+class _ListingStateRequired(TypedDict):
     concept_id: str
     store_id: str
+
+
+class ListingState(_ListingStateRequired, total=False):
     correlation_id: str
     thread_id: str
     current_state: ListingStateValue
