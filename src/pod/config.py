@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     canva_access_token: str = ""
 
     telegram_bot_token: str = ""
-    telegram_chat_id: int = 0
+    telegram_chat_id: int = 0  # Daisy's chat ID — required for approval prompts
 
     aws_region: str = "us-east-1"
     aws_access_key_id: str = ""
