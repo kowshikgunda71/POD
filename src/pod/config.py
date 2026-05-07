@@ -1,3 +1,4 @@
+from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,11 +18,16 @@ class Settings(BaseSettings):
     printify_api_key: str = ""
     printify_shop_id: str = ""
 
+    shopify_store_domain: str = ""
+    shopify_access_token: str = ""
+    store_marketplace: Literal["etsy", "printify", "shopify"] = "etsy"
+
     canva_client_id: str = ""
     canva_client_secret: str = ""
+    canva_access_token: str = ""
 
     telegram_bot_token: str = ""
-    telegram_chat_id: int = 0  # Daisy's chat ID — required for approval prompts
+    telegram_chat_id: int = 0
 
     aws_region: str = "us-east-1"
     aws_access_key_id: str = ""

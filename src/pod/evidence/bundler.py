@@ -26,7 +26,7 @@ async def build_bundle(
     concept_id: str,
     store_id: str,
     listing_id: str,
-    marketplace: Literal["etsy", "printify"],
+    marketplace: Literal["etsy", "printify", "shopify"],
     approval_chain: list[ApprovalRecord],
     asset_urls: list[str],
     policy_decision: PolicyDecision,
