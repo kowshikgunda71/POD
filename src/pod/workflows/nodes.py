@@ -3,11 +3,14 @@ import json
 from datetime import datetime, timezone
 from typing import AsyncGenerator, cast
 
+import boto3
 import httpx
 import structlog
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from pod.adapters.canva import CanvaClient
+from pod.config import Settings
 from pod.contracts.evidence import BundleTimestamps, PolicyDecision
 from pod.contracts.hermes import HermesInput, HermesOutput
 from pod.db import listings, make_engine, make_session_factory
@@ -125,6 +128,89 @@ async def _state_with_latest_listing_metadata(
             },
         },
     )
+
+
+def _placeholder_asset_url(concept_id: str) -> str:
+    return f"https://placeholder.pod/assets/{concept_id}.png"
+
+
+async def _render_asset(state: ListingState, settings) -> str:
+    if not settings.canva_access_token:
+        log.info(
+            "workflow.render.mock",
+            concept_id=state.get("concept_id"),
+            reason="canva_access_token not configured",
+        )
+        return _placeholder_asset_url(state["concept_id"])
+
+    template_id = (state.get("design_spec") or {}).get("template_id", "")
+    if not template_id:
+        log.warning(
+            "workflow.render.no_template_id",
+            concept_id=state.get("concept_id"),
+        )
+        return _placeholder_asset_url(state["concept_id"])
+
+    try:
+        client = CanvaClient(access_token=settings.canva_access_token)
+        job = await client.export_design(design_id=template_id)
+        urls = job.get("urls", [])
+        if not urls:
+            return _placeholder_asset_url(state["concept_id"])
+        log.info(
+            "workflow.render.canva_ok",
+            concept_id=state.get("concept_id"),
+            url=urls[0],
+        )
+        return urls[0]
+    except Exception as exc:
+        log.warning(
+            "workflow.render.canva_failed",
+            error=str(exc),
+            concept_id=state.get("concept_id"),
+        )
+        return _placeholder_asset_url(state["concept_id"])
+
+
+async def _upload_to_r2(concept_id: str, asset_url: str, settings) -> str:
+    if not settings.r2_access_key_id or not settings.r2_endpoint_url:
+        log.info(
+            "workflow.render.r2_skip",
+            concept_id=concept_id,
+            reason="r2 credentials not configured",
+        )
+        return asset_url
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            r = await client.get(asset_url)
+            r.raise_for_status()
+            asset_bytes = r.content
+
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=settings.r2_endpoint_url,
+            aws_access_key_id=settings.r2_access_key_id,
+            aws_secret_access_key=settings.r2_secret_access_key,
+            region_name="auto",
+        )
+        key = f"assets/{concept_id}.png"
+        s3.put_object(
+            Bucket=settings.r2_bucket,
+            Key=key,
+            Body=asset_bytes,
+            ContentType="image/png",
+        )
+        r2_url = f"{settings.r2_endpoint_url}/{settings.r2_bucket}/{key}"
+        log.info("workflow.render.r2_ok", concept_id=concept_id, r2_url=r2_url)
+        return r2_url
+    except Exception as exc:
+        log.warning(
+            "workflow.render.r2_failed",
+            error=str(exc),
+            concept_id=concept_id,
+        )
+        return asset_url
 
 
 def _correlation_id(state: ListingState) -> str:
@@ -249,7 +335,13 @@ async def design_brief_node(state: ListingState) -> ListingState:
 
 async def render_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="render", concept_id=state.get("concept_id"))
-    new_state: ListingState = cast(ListingState, {**state, "current_state": "design_rendered"})
+    settings = Settings()  # pyright: ignore[reportCallIssue]
+    asset_url = await _render_asset(state, settings)
+    final_url = await _upload_to_r2(state["concept_id"], asset_url, settings)
+    new_state: ListingState = cast(
+        ListingState,
+        {**state, "rendered_asset_url": final_url, "current_state": "design_rendered"},
+    )
     async with _node_db() as session:
         await _persist_listing(new_state, session)
     return new_state

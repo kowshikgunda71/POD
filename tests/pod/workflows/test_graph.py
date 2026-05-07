@@ -5,11 +5,14 @@ import respx
 from pod.workflows.state import ListingState
 from pod.workflows.graph import build_graph
 from pod.contracts.hermes import HermesOutput
+import pytest
+
 from pod.workflows.nodes import (
     _listing_metadata,
     approval_node,
     design_brief_node,
     publish_node,
+    render_node,
     research_node,
     route_after_hermes_node,
     seo_node,
@@ -358,3 +361,60 @@ async def test_publish_node_hydrates_latest_listing_metadata_before_bundle(mocke
     assert result["seo_data"] == {"title": "Edited Title", "tags": ["lawyer", "gift"]}
     assert result["owner_edit"] == {"draft_id": "owner-edit:concept-1:draft-1"}
     assert build_bundle.call_args.kwargs["policy_decision"].rationale == "edited ok"
+
+
+@pytest.mark.asyncio
+async def test_render_node_sets_placeholder_url_when_canva_not_configured(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+
+    class FakeSettings:
+        canva_access_token = ""
+        r2_access_key_id = ""
+        r2_endpoint_url = ""
+
+    mocker.patch(
+        "pod.workflows.nodes.Settings",
+        return_value=FakeSettings(),
+    )
+
+    result = await render_node(
+        ListingState(concept_id="concept-1", store_id="store-1")
+    )
+
+    assert result["current_state"] == "design_rendered"
+    assert result["rendered_asset_url"] == "https://placeholder.pod/assets/concept-1.png"
+
+
+@pytest.mark.asyncio
+async def test_render_node_calls_canva_when_configured(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+
+    class FakeSettings:
+        canva_access_token = "canva-token"
+        r2_access_key_id = ""
+        r2_endpoint_url = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    mock_canva = mocker.AsyncMock()
+    mock_canva.export_design.return_value = {
+        "urls": ["https://canva.com/exports/concept-1.png"]
+    }
+    mocker.patch(
+        "pod.workflows.nodes.CanvaClient",
+        return_value=mock_canva,
+    )
+
+    result = await render_node(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            design_spec={"template_id": "tmpl-abc"},
+        )
+    )
+
+    assert result["current_state"] == "design_rendered"
+    assert result["rendered_asset_url"] == "https://canva.com/exports/concept-1.png"
+    mock_canva.export_design.assert_called_once_with(design_id="tmpl-abc")
