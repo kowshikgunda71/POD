@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import functools
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -129,20 +130,22 @@ def _state_with_timestamp(
     )
 
 
+@functools.lru_cache(maxsize=1)
+def _get_session_factory():
+    settings = Settings()  # pyright: ignore[reportCallIssue]
+    engine = make_engine(settings.database_url)
+    return make_session_factory(engine)
+
+
 @contextlib.asynccontextmanager
 async def _node_db() -> AsyncGenerator[Any, None]:
     try:
-        from pod.config import Settings
-
-        settings = Settings()  # pyright: ignore[reportCallIssue]
+        factory = _get_session_factory()
     except Exception:
         yield None
         return
-    engine = make_engine(settings.database_url)
-    factory = make_session_factory(engine)
     async with factory() as session:
         yield session
-    await engine.dispose()
 
 
 async def _persist_listing(state: ListingState, session) -> None:
@@ -787,6 +790,9 @@ async def design_brief_node(state: ListingState) -> ListingState:
 async def render_node(state: ListingState) -> ListingState:
     log.info("workflow.node", node="render", concept_id=state.get("concept_id"))
     state = _state_with_timestamp(state, "concept_created_at")
+    started_state = cast(ListingState, {**state, "current_state": "render_started"})
+    async with _node_db() as session:
+        await _persist_listing(started_state, session)
     settings = Settings()  # pyright: ignore[reportCallIssue]
     asset_url = await _render_asset(state, settings)
     final_url = await _upload_to_r2(state["concept_id"], asset_url, settings)
@@ -880,8 +886,6 @@ async def approval_node(state: ListingState) -> ListingState:
     approval_id = f"approval:{state['concept_id']}"
 
     try:
-        from pod.config import Settings
-
         settings = Settings()  # pyright: ignore[reportCallIssue]
         if not settings.telegram_chat_id or not settings.approval_api_url:
             raise RuntimeError("approval delivery not configured")

@@ -250,7 +250,7 @@ async def test_approval_node_dead_letters_when_delivery_config_missing(mocker):
         approval_api_url = "http://approval.local"
         internal_api_token = "test-token"
 
-    mocker.patch("pod.config.Settings", return_value=FakeSettings())
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
     mocker.patch("pod.workflows.nodes._node_db", _no_db)
     mocker.patch("pod.workflows.nodes._persist_listing")
 
@@ -276,7 +276,7 @@ async def test_approval_node_dead_letters_when_send_fails(mocker):
         approval_api_url = "http://approval.local"
         internal_api_token = "test-token"
 
-    mocker.patch("pod.config.Settings", return_value=FakeSettings())
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
     mocker.patch("pod.workflows.nodes._node_db", _no_db)
     mocker.patch("pod.workflows.nodes._persist_listing")
 
@@ -304,7 +304,7 @@ async def test_approval_node_records_requested_state_when_send_succeeds(mocker):
         approval_api_url = "http://approval.local"
         internal_api_token = "test-token"
 
-    mocker.patch("pod.config.Settings", return_value=FakeSettings())
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
     mocker.patch("pod.workflows.nodes._node_db", _no_db)
     mocker.patch("pod.workflows.nodes._persist_listing")
 
