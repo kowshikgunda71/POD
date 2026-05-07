@@ -2,6 +2,9 @@ from sqlalchemy import (
     MetaData,
     Table,
     Column,
+    CheckConstraint,
+    ForeignKey,
+    UniqueConstraint,
     String,
     Float,
     Integer,
@@ -18,6 +21,31 @@ from sqlalchemy.ext.asyncio import (
 
 metadata = MetaData()
 
+LISTING_STATES = (
+    "concept_ingested",
+    "research_complete",
+    "design_spec_ready",
+    "design_rendered",
+    "seo_complete",
+    "policy_checked",
+    "audit_complete",
+    "approval_requested",
+    "approved",
+    "published",
+    "rejected",
+    "blocked",
+    "dead_letter",
+)
+
+APPROVAL_DECISIONS = ("approve", "reject", "block")
+OWNER_EDIT_STATUSES = ("draft", "submitted", "superseded")
+WORKFLOW_RESUME_OUTBOX_STATUSES = ("pending", "in_progress", "succeeded", "failed")
+
+
+def _quoted(values: tuple[str, ...]) -> str:
+    return ", ".join(f"'{value}'" for value in values)
+
+
 listings = Table(
     "listings",
     metadata,
@@ -28,6 +56,10 @@ listings = Table(
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), onupdate=func.now()),
     Column("metadata", JSON, default={}),
+    CheckConstraint(
+        f"state IN ({_quoted(LISTING_STATES)})",
+        name="ck_listings_state_valid",
+    ),
 )
 
 hermes_tool_calls = Table(
@@ -72,12 +104,52 @@ approvals = Table(
     metadata,
     Column("approval_id", String, primary_key=True),
     Column("concept_id", String, nullable=False, index=True),
+    Column("listing_id", String),
     Column("design_version_id", String, nullable=False),
     Column("thread_id", String),
     Column("decision", String),
     Column("decided_by", String),
     Column("requested_at", DateTime(timezone=True), server_default=func.now()),
     Column("decided_at", DateTime(timezone=True)),
+    CheckConstraint(
+        f"decision IS NULL OR decision IN ({_quoted(APPROVAL_DECISIONS)})",
+        name="ck_approvals_decision_valid",
+    ),
+    UniqueConstraint(
+        "concept_id",
+        "design_version_id",
+        name="uq_approvals_concept_design_version",
+    ),
+)
+
+workflow_resume_outbox = Table(
+    "workflow_resume_outbox",
+    metadata,
+    Column("outbox_id", String, primary_key=True),
+    Column(
+        "approval_id",
+        String,
+        ForeignKey("approvals.approval_id"),
+        nullable=False,
+        index=True,
+    ),
+    Column("concept_id", String, nullable=False, index=True),
+    Column("thread_id", String, nullable=False, index=True),
+    Column("decision", String, nullable=False),
+    Column("status", String, nullable=False),
+    Column("attempt_count", Integer, nullable=False, default=0),
+    Column("last_error", String),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), onupdate=func.now()),
+    Column("completed_at", DateTime(timezone=True)),
+    CheckConstraint(
+        f"decision IN ({_quoted(APPROVAL_DECISIONS)})",
+        name="ck_workflow_resume_outbox_decision_valid",
+    ),
+    CheckConstraint(
+        f"status IN ({_quoted(WORKFLOW_RESUME_OUTBOX_STATUSES)})",
+        name="ck_workflow_resume_outbox_status_valid",
+    ),
 )
 
 owner_edit_drafts = Table(
@@ -85,8 +157,10 @@ owner_edit_drafts = Table(
     metadata,
     Column("draft_id", String, primary_key=True),
     Column("concept_id", String, nullable=False, index=True),
-    Column("approval_id", String, nullable=False),
-    Column("base_listing_id", String, nullable=False),
+    Column("approval_id", String, ForeignKey("approvals.approval_id"), nullable=False),
+    Column(
+        "base_listing_id", String, ForeignKey("listings.listing_id"), nullable=False
+    ),
     Column("base_design_version_id", String, nullable=False),
     Column("status", String, nullable=False),
     Column("requested_by", String, nullable=False),
@@ -97,6 +171,10 @@ owner_edit_drafts = Table(
     Column("diff", JSON, default=dict),
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
     Column("submitted_at", DateTime(timezone=True)),
+    CheckConstraint(
+        f"status IN ({_quoted(OWNER_EDIT_STATUSES)})",
+        name="ck_owner_edit_drafts_status_valid",
+    ),
 )
 
 

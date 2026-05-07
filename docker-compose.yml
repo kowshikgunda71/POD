@@ -15,11 +15,11 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY:-docker-local-placeholder}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-docker-local-placeholder}
       - STORE_ID=${STORE_ID:-docker-local-store}
-      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-docker-local-token}
+      - "INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env}"
       - APPROVAL_API_URL=${APPROVAL_API_URL:-http://app:8000}
       - WORKFLOW_RUNNER_API_URL=${WORKFLOW_RUNNER_API_URL:-http://workflow-runner:8000}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test:
         - CMD
@@ -64,11 +64,11 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY:-docker-local-placeholder}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-docker-local-placeholder}
       - STORE_ID=${STORE_ID:-docker-local-store}
-      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-docker-local-token}
+      - "INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env}"
       - APPROVAL_API_URL=${APPROVAL_API_URL:-http://app:8000}
       - WORKFLOW_RUNNER_API_URL=${WORKFLOW_RUNNER_API_URL:-http://workflow-runner:8000}
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
     healthcheck:
       test:
         - CMD
@@ -113,11 +113,11 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY:-docker-local-placeholder}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-docker-local-placeholder}
       - STORE_ID=${STORE_ID:-docker-local-store}
-      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-docker-local-token}
+      - "INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env}"
       - APPROVAL_API_URL=${APPROVAL_API_URL:-http://app:8000}
       - WORKFLOW_RUNNER_API_URL=${WORKFLOW_RUNNER_API_URL:-http://workflow-runner:8000}
     ports:
-      - "8002:8000"
+      - "127.0.0.1:8002:8000"
     healthcheck:
       test:
         - CMD
@@ -140,7 +140,7 @@ services:
       - POSTGRES_PASSWORD=pod
       - POSTGRES_DB=pod
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -152,12 +152,12 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
 
   elasticmq:
     image: softwaremill/elasticmq-native:1.6.12
     ports:
-      - "9324:9324"
+      - "127.0.0.1:9324:9324"
 
 volumes:
   postgres_data:

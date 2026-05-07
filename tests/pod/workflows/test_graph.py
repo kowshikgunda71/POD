@@ -1,13 +1,18 @@
 import contextlib
+from datetime import datetime, timezone
+
 import httpx
 import respx
 
 from pod.workflows.state import ListingState
 from pod.workflows.graph import build_graph
+from pod.contracts.evidence import ApprovalRecord
 from pod.contracts.hermes import HermesOutput
 import pytest
 
 from pod.workflows.nodes import (
+    _publish_to_marketplace,
+    _state_with_latest_listing_metadata,
     _listing_metadata,
     approval_node,
     design_brief_node,
@@ -79,6 +84,58 @@ def test_listing_metadata_keeps_owner_review_context():
 @contextlib.asynccontextmanager
 async def _no_db():
     yield None
+
+
+def _approval_chain(approved_at: datetime | None = None) -> list[ApprovalRecord]:
+    return [
+        ApprovalRecord(
+            approval_id="approval:concept-1",
+            decided_by="daisy",
+            decision="approve",
+            decided_at=approved_at or datetime(2026, 5, 6, 20, 30, tzinfo=timezone.utc),
+        )
+    ]
+
+
+def _approval_context() -> dict:
+    return {
+        "approval_id": "approval:concept-1",
+        "concept_id": "concept-1",
+        "listing_id": "corr-1",
+        "design_version_id": "design-v1",
+        "thread_id": "thread-1",
+        "decision": "approve",
+    }
+
+
+def _patch_approved_publish_context(mocker, approved_at: datetime | None = None) -> None:
+    mocker.patch(
+        "pod.workflows.nodes._approval_chain_for_concept",
+        return_value=_approval_chain(approved_at),
+    )
+    mocker.patch(
+        "pod.workflows.nodes._approval_context_for_publish",
+        return_value=_approval_context(),
+    )
+
+
+def _publishable_state(**overrides) -> ListingState:
+    state = {
+        "concept_id": "concept-1",
+        "store_id": "store-1",
+        "correlation_id": "corr-1",
+        "thread_id": "thread-1",
+        "design_spec": {"template_id": "design-v1"},
+        "rendered_asset_url": "https://r2.example/render.png",
+        "policy_decision": {
+            "decision": "pass",
+            "rationale": "ok",
+            "checked_rules": [],
+        },
+        "audit_result": {"readiness": "approve_ready"},
+    }
+    state.update(overrides)
+    return ListingState(**state)
 
 
 async def test_research_node_invokes_hermes_for_concept_research(mocker):
@@ -272,6 +329,7 @@ async def test_approval_node_records_requested_state_when_send_succeeds(mocker):
     assert route.calls[0].request.headers["X-Token"] == "test-token"
     assert route.calls[0].request.content == (
         b'{"chat_id":12345,"concept_id":"concept-1","thread_id":"thread-1",'
+        b'"listing_id":"corr-1",'
         b'"design_preview_url":"https://r2.example/render.png",'
         b'"design_version_id":null}'
     )
@@ -288,6 +346,8 @@ async def test_publish_node_dead_letters_when_evidence_bundle_fails(mocker):
         "pod.workflows.nodes._state_with_latest_listing_metadata",
         side_effect=lambda s, _: s,
     )
+    _patch_approved_publish_context(mocker)
+    _patch_approved_publish_context(mocker)
 
     class FakeSettings:
         store_marketplace = "etsy"
@@ -298,16 +358,11 @@ async def test_publish_node_dead_letters_when_evidence_bundle_fails(mocker):
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
     result = await publish_node(
-        ListingState(
-            concept_id="concept-1",
-            store_id="store-1",
-            correlation_id="corr-1",
-            policy_decision={"decision": "pass", "rationale": "ok"},
-        )
+        _publishable_state()
     )
 
     assert result["current_state"] == "dead_letter"
-    assert result["error"].startswith("publish failed:")
+    assert result["error"].startswith("evidence finalization failed:")
 
 
 async def test_publish_node_hydrates_latest_listing_metadata_before_bundle(mocker):
@@ -357,6 +412,17 @@ async def test_publish_node_hydrates_latest_listing_metadata_before_bundle(mocke
     )
     mocker.patch("pod.workflows.nodes._node_db", fake_db)
     mocker.patch("pod.workflows.nodes._persist_listing")
+    mocker.patch(
+        "pod.workflows.nodes._approval_chain_for_concept",
+        return_value=_approval_chain(),
+    )
+    mocker.patch(
+        "pod.workflows.nodes._approval_context_for_publish",
+        return_value={
+            **_approval_context(),
+            "design_version_id": "owner-edit:concept-1:draft-1",
+        },
+    )
 
     class FakeSettings:
         store_marketplace = "etsy"
@@ -367,32 +433,75 @@ async def test_publish_node_hydrates_latest_listing_metadata_before_bundle(mocke
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
     result = await publish_node(
-        ListingState(
-            concept_id="concept-1",
-            store_id="store-1",
-            correlation_id="corr-1",
+        _publishable_state(
             seo_data={"title": "Old Title"},
-            policy_decision={"decision": "pass", "rationale": "old ok"},
         )
     )
 
-    assert result["current_state"] == "published"
+    assert result["current_state"] == "mock_published"
     assert result["seo_data"] == {"title": "Edited Title", "tags": ["lawyer", "gift"]}
     assert result["owner_edit"] == {"draft_id": "owner-edit:concept-1:draft-1"}
     assert build_bundle.call_args.kwargs["policy_decision"].rationale == "edited ok"
 
 
 @pytest.mark.asyncio
-async def test_publish_node_uses_mock_listing_id_when_etsy_not_configured(mocker):
-    mocker.patch("pod.workflows.nodes._node_db", _no_db)
-    mocker.patch("pod.workflows.nodes._persist_listing")
-    mocker.patch(
+async def test_listing_metadata_hydration_uses_correlation_id_not_marketplace_id():
+    class FakeMappings:
+        def first(self):
+            return None
+
+    class FakeResult:
+        def mappings(self):
+            return FakeMappings()
+
+    class FakeSession:
+        def __init__(self):
+            self.statement = None
+
+        async def execute(self, statement):
+            self.statement = statement
+            return FakeResult()
+
+    session = FakeSession()
+
+    await _state_with_latest_listing_metadata(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            correlation_id="corr-1",
+            listing_id="etsy-listing-123",
+        ),
+        session,
+    )
+
+    compiled = session.statement.compile()
+    assert compiled.params["listing_id_1"] == "corr-1"
+
+
+@pytest.mark.asyncio
+async def test_publish_node_builds_bundle_with_approval_chain_and_real_timestamps(
+    mocker,
+):
+    approved_at = datetime(2026, 5, 6, 20, 30, tzinfo=timezone.utc)
+    approval_chain = _approval_chain(approved_at)
+    build_bundle = mocker.patch(
         "pod.workflows.nodes.build_bundle",
         return_value=mocker.MagicMock(evidence_bundle_id="bundle-1", bundle_hash="abc"),
     )
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
     mocker.patch(
         "pod.workflows.nodes._state_with_latest_listing_metadata",
         side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
+    mocker.patch(
+        "pod.workflows.nodes._approval_chain_for_concept",
+        return_value=approval_chain,
+    )
+    mocker.patch(
+        "pod.workflows.nodes._approval_context_for_publish",
+        return_value=_approval_context(),
     )
 
     class FakeSettings:
@@ -404,23 +513,27 @@ async def test_publish_node_uses_mock_listing_id_when_etsy_not_configured(mocker
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
     result = await publish_node(
-        ListingState(
-            concept_id="concept-1",
-            store_id="store-1",
-            policy_decision={
-                "decision": "pass",
-                "rationale": "ok",
-                "checked_rules": [],
-            },
+        _publishable_state(
+            concept_created_at="2026-05-06T19:00:00+00:00",
+            design_rendered_at="2026-05-06T19:45:00+00:00",
         )
     )
 
-    assert result["current_state"] == "published"
-    assert result["listing_id"].startswith("mock-etsy-")
+    timestamps = build_bundle.call_args.kwargs["timestamps"]
+    assert result["current_state"] == "mock_published"
+    assert build_bundle.call_args.kwargs["approval_chain"] == approval_chain
+    assert timestamps.concept_created == datetime(
+        2026, 5, 6, 19, 0, tzinfo=timezone.utc
+    )
+    assert timestamps.design_rendered == datetime(
+        2026, 5, 6, 19, 45, tzinfo=timezone.utc
+    )
+    assert timestamps.approved == approved_at
+    assert timestamps.published > approved_at
 
 
 @pytest.mark.asyncio
-async def test_publish_node_uses_mock_listing_id_when_shopify_not_configured(mocker):
+async def test_publish_node_uses_mock_state_when_etsy_not_configured(mocker):
     mocker.patch("pod.workflows.nodes._node_db", _no_db)
     mocker.patch("pod.workflows.nodes._persist_listing")
     mocker.patch(
@@ -431,6 +544,65 @@ async def test_publish_node_uses_mock_listing_id_when_shopify_not_configured(moc
         "pod.workflows.nodes._state_with_latest_listing_metadata",
         side_effect=lambda s, _: s,
     )
+    _patch_approved_publish_context(mocker)
+
+    class FakeSettings:
+        store_marketplace = "etsy"
+        etsy_client_id = ""
+        printify_api_key = ""
+        shopify_access_token = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    result = await publish_node(
+        _publishable_state()
+    )
+
+    assert result["current_state"] == "mock_published"
+    assert result["listing_id"].startswith("mock-etsy-")
+
+
+@pytest.mark.asyncio
+async def test_publish_node_fails_closed_without_matching_approval(mocker):
+    publish = mocker.patch("pod.workflows.nodes._publish_to_marketplace")
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
+    mocker.patch("pod.workflows.nodes._approval_chain_for_concept", return_value=[])
+    mocker.patch("pod.workflows.nodes._approval_context_for_publish", return_value={})
+
+    class FakeSettings:
+        store_marketplace = "etsy"
+        etsy_client_id = ""
+        printify_api_key = ""
+        shopify_access_token = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    result = await publish_node(_publishable_state())
+
+    assert result["current_state"] == "dead_letter"
+    assert result["error"] == "publish failed: missing current approved approval"
+    publish.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_publish_node_uses_mock_state_when_shopify_not_configured(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+    mocker.patch(
+        "pod.workflows.nodes.build_bundle",
+        return_value=mocker.MagicMock(evidence_bundle_id="bundle-1", bundle_hash="abc"),
+    )
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
 
     class FakeSettings:
         store_marketplace = "shopify"
@@ -441,19 +613,119 @@ async def test_publish_node_uses_mock_listing_id_when_shopify_not_configured(moc
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
     result = await publish_node(
-        ListingState(
-            concept_id="concept-1",
-            store_id="store-1",
-            policy_decision={
-                "decision": "pass",
-                "rationale": "ok",
-                "checked_rules": [],
-            },
+        _publishable_state()
+    )
+
+    assert result["current_state"] == "mock_published"
+    assert result["listing_id"].startswith("mock-shopify-")
+
+
+@pytest.mark.asyncio
+async def test_publish_node_uses_dry_run_state_when_runtime_is_dry_run(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+    mocker.patch(
+        "pod.workflows.nodes.build_bundle",
+        return_value=mocker.MagicMock(evidence_bundle_id="bundle-1", bundle_hash="abc"),
+    )
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
+
+    class FakeSettings:
+        runtime_mode = "dry_run"
+        store_marketplace = "etsy"
+        etsy_client_id = ""
+        printify_api_key = ""
+        shopify_access_token = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    result = await publish_node(
+        _publishable_state()
+    )
+
+    assert result["current_state"] == "dry_run_published"
+    assert result["listing_id"].startswith("mock-etsy-")
+
+
+@pytest.mark.asyncio
+async def test_publish_node_production_missing_etsy_credentials_dead_letters(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+    build_bundle = mocker.patch("pod.workflows.nodes.build_bundle")
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
+
+    class FakeSettings:
+        runtime_mode = "production"
+        store_marketplace = "etsy"
+        etsy_client_id = ""
+        etsy_client_secret = ""
+        etsy_access_token = ""
+        etsy_shop_id = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    result = await publish_node(
+        _publishable_state(
+            rendered_asset_url="https://cdn.example.com/concept-1.png",
         )
     )
 
-    assert result["current_state"] == "published"
-    assert result["listing_id"].startswith("mock-shopify-")
+    assert result["current_state"] == "dead_letter"
+    assert "Etsy credentials are required" in result["error"]
+    build_bundle.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_publish_node_recovery_required_when_evidence_persist_fails(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
+    mocker.patch(
+        "pod.workflows.nodes.build_bundle",
+        return_value=mocker.MagicMock(evidence_bundle_id="bundle-1", bundle_hash="abc"),
+    )
+    mocker.patch(
+        "pod.workflows.nodes.persist_bundle",
+        side_effect=RuntimeError("db evidence insert failed"),
+    )
+    upload_bundle = mocker.patch("pod.workflows.nodes.upload_bundle_to_r2")
+
+    class FakeSettings:
+        runtime_mode = "production"
+        store_marketplace = "etsy"
+        etsy_client_id = "etsy-client"
+        etsy_client_secret = "etsy-secret"
+        etsy_access_token = "etsy-token"
+        etsy_shop_id = "shop-1"
+        etsy_listing_state = "draft"
+
+    etsy_client = mocker.AsyncMock()
+    etsy_client.create_listing.return_value = {"listing_id": 123}
+    mocker.patch("pod.workflows.nodes.EtsyClient", return_value=etsy_client)
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    result = await publish_node(
+        _publishable_state(
+            rendered_asset_url="https://cdn.example.com/concept-1.png",
+        )
+    )
+
+    assert result["current_state"] == "publish_recovery_required"
+    assert result["listing_id"] == "123"
+    assert result["evidence_error"] == "db evidence insert failed"
+    upload_bundle.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -468,6 +740,7 @@ async def test_publish_node_passes_store_marketplace_to_build_bundle(mocker):
         "pod.workflows.nodes._state_with_latest_listing_metadata",
         side_effect=lambda s, _: s,
     )
+    _patch_approved_publish_context(mocker)
 
     class FakeSettings:
         store_marketplace = "shopify"
@@ -478,19 +751,105 @@ async def test_publish_node_passes_store_marketplace_to_build_bundle(mocker):
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
     await publish_node(
-        ListingState(
-            concept_id="concept-1",
-            store_id="store-1",
-            policy_decision={
-                "decision": "pass",
-                "rationale": "ok",
-                "checked_rules": [],
-            },
-        )
+        _publishable_state()
     )
 
     call_kwargs = mock_build.call_args
     assert call_kwargs.kwargs["marketplace"] == "shopify"
+
+
+@pytest.mark.asyncio
+async def test_publish_to_marketplace_raises_when_etsy_response_has_no_listing_id(
+    mocker,
+):
+    class FakeSettings:
+        store_marketplace = "etsy"
+        etsy_client_id = "etsy-client"
+        etsy_client_secret = "etsy-secret"
+        etsy_access_token = "etsy-token"
+        etsy_shop_id = "shop-1"
+        etsy_listing_state = "active"
+
+    etsy_client = mocker.AsyncMock()
+    etsy_client.create_listing.return_value = {}
+    mocker.patch("pod.workflows.nodes.EtsyClient", return_value=etsy_client)
+
+    with pytest.raises(RuntimeError, match="missing listing_id"):
+        await _publish_to_marketplace(
+            ListingState(
+                concept_id="concept-1",
+                store_id="store-1",
+                seo_data={"title": "Lawyer Mug", "tags": ["lawyer"]},
+            ),
+            FakeSettings(),
+        )
+
+    etsy_client.create_listing.assert_called_once()
+    etsy_client.activate_listing.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_publish_to_marketplace_activates_etsy_listing_when_configured(mocker):
+    class FakeSettings:
+        store_marketplace = "etsy"
+        etsy_client_id = "etsy-client"
+        etsy_client_secret = "etsy-secret"
+        etsy_access_token = "etsy-token"
+        etsy_shop_id = "shop-1"
+        etsy_listing_state = "active"
+
+    etsy_client = mocker.AsyncMock()
+    etsy_client.create_listing.return_value = {"listing_id": 123}
+    mocker.patch("pod.workflows.nodes.EtsyClient", return_value=etsy_client)
+
+    result = await _publish_to_marketplace(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            seo_data={"title": "Lawyer Mug", "tags": ["lawyer"]},
+        ),
+        FakeSettings(),
+    )
+
+    assert result.listing_id == "123"
+    etsy_client.create_listing.assert_called_once()
+    etsy_client.activate_listing.assert_called_once_with("123")
+
+
+@pytest.mark.asyncio
+async def test_publish_to_marketplace_uses_printify_catalog_settings(mocker):
+    class FakeSettings:
+        store_marketplace = "printify"
+        printify_api_key = "printify-token"
+        printify_shop_id = "shop-1"
+        printify_blueprint_id = 99
+        printify_print_provider_id = 88
+
+    printify_client = mocker.AsyncMock()
+    printify_client.upload_image.return_value = {"id": "image-123"}
+    printify_client.create_product.return_value = {"id": "product-123"}
+    mocker.patch("pod.workflows.nodes.PrintifyClient", return_value=printify_client)
+
+    result = await _publish_to_marketplace(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            seo_data={"title": "Lawyer Mug", "tags": ["lawyer"]},
+        ),
+        FakeSettings(),
+    )
+
+    assert result.listing_id == "product-123"
+    printify_client.create_product.assert_called_once_with(
+        title="Lawyer Mug",
+        blueprint_id=99,
+        print_provider_id=88,
+        variants=[],
+        print_areas=[],
+        idempotency_key=result.idempotency_key,
+    )
+    printify_client.upload_image.assert_called_once()
+    printify_client.publish_product.assert_called_once_with("product-123")
 
 
 @pytest.mark.asyncio

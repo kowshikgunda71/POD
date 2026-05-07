@@ -7,8 +7,12 @@ tool schemas and development-safe handlers cannot drift apart.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import Any, Awaitable, Callable
+from urllib.parse import urlparse
 
+import boto3
 import httpx
 
 ToolHandler = Callable[[dict], Awaitable[dict]]
@@ -141,40 +145,173 @@ OPERATOR_MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _load_settings():
+    from pod.config import Settings
+
+    return Settings()  # pyright: ignore[reportCallIssue]
+
+
+async def _ready_probe(
+    client: httpx.AsyncClient,
+    *,
+    service: str,
+    base_url: str,
+    headers: dict[str, str],
+    include_latency: bool,
+) -> dict[str, Any]:
+    url = f"{base_url.rstrip('/')}/ready"
+    started = time.perf_counter()
+    try:
+        resp = await client.get(url, headers=headers)
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        payload: Any
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = {"body": resp.text[:500]}
+        result = {
+            "service": service,
+            "url": url,
+            "status": "up" if resp.status_code == 200 else "not_ready",
+            "http_status": resp.status_code,
+            "payload": payload,
+        }
+        if include_latency:
+            result["latency_ms"] = elapsed_ms
+        return result
+    except Exception as exc:
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        result: dict[str, Any] = {
+            "service": service,
+            "url": url,
+            "status": "unreachable",
+            "error_type": type(exc).__name__,
+            "message": str(exc),
+        }
+        if include_latency:
+            result["latency_ms"] = elapsed_ms
+        return result
+
+
 async def _handle_system_health(args: dict) -> dict:
-    result = {
-        "status": "healthy",
-        "services": {"db": "up", "redis": "up", "queue": "up", "hermes": "up"},
-        "note": "stub - wire to real health endpoints when infra is live",
+    include_latency = bool(args.get("include_latency"))
+    try:
+        settings = _load_settings()
+    except Exception as exc:
+        return {
+            "status": "unavailable",
+            "services": {},
+            "error_type": type(exc).__name__,
+            "message": str(exc),
+        }
+
+    headers = {"X-Token": settings.internal_api_token}
+    endpoints = {
+        "approval_api": settings.approval_api_url,
+        "workflow_runner": settings.workflow_runner_api_url,
+        "hermes_api": getattr(settings, "hermes_api_url", "http://localhost:8002"),
     }
-    if args.get("include_latency"):
-        result["latency_ms"] = {"db": 0, "redis": 0, "queue": 0, "hermes": 0}
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        checks = await asyncio.gather(
+            *(
+                _ready_probe(
+                    client,
+                    service=name,
+                    base_url=base_url,
+                    headers=headers,
+                    include_latency=include_latency,
+                )
+                for name, base_url in endpoints.items()
+            )
+        )
+
+    service_statuses = {check["service"]: check["status"] for check in checks}
+    healthy = all(status == "up" for status in service_statuses.values())
+    result: dict[str, Any] = {
+        "status": "healthy" if healthy else "degraded",
+        "services": service_statuses,
+        "checks": checks,
+        "source": "live_readiness_endpoints",
+    }
+    if include_latency:
+        result["latency_ms"] = {
+            check["service"]: check.get("latency_ms") for check in checks
+        }
     return result
 
 
 async def _handle_queue_stats(args: dict) -> dict:
+    try:
+        settings = _load_settings()
+    except Exception as exc:
+        return {
+            "status": "unavailable",
+            "queue": args.get("queue_name", "default"),
+            "error_type": type(exc).__name__,
+            "message": str(exc),
+        }
+
+    queue_url = settings.sqs_queue_url
+    queue_name = args.get("queue_name") or "default"
+    if not queue_url:
+        return {
+            "status": "unavailable",
+            "queue": queue_name,
+            "reason": "sqs_queue_url is not configured",
+        }
+
+    def _fetch_attributes() -> dict[str, Any]:
+        parsed = urlparse(queue_url)
+        client_kwargs = {
+            "region_name": settings.aws_region,
+            "aws_access_key_id": settings.aws_access_key_id or None,
+            "aws_secret_access_key": settings.aws_secret_access_key or None,
+        }
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            client_kwargs["endpoint_url"] = f"{parsed.scheme}://{parsed.netloc}"
+        sqs = boto3.client("sqs", **client_kwargs)
+        return sqs.get_queue_attributes(
+            QueueUrl=queue_url,
+            AttributeNames=[
+                "ApproximateNumberOfMessages",
+                "ApproximateNumberOfMessagesNotVisible",
+                "ApproximateNumberOfMessagesDelayed",
+            ],
+        )["Attributes"]
+
+    try:
+        attrs = await asyncio.to_thread(_fetch_attributes)
+    except Exception as exc:
+        return {
+            "status": "unavailable",
+            "queue": queue_name,
+            "queue_url": queue_url,
+            "error_type": type(exc).__name__,
+            "message": str(exc),
+        }
+
     return {
-        "queue": args.get("queue_name", "default"),
-        "pending": 0,
-        "processing": 0,
-        "dlq": 0,
+        "status": "ok",
+        "queue": queue_name,
+        "queue_url": queue_url,
+        "pending": int(attrs.get("ApproximateNumberOfMessages", 0)),
+        "processing": int(attrs.get("ApproximateNumberOfMessagesNotVisible", 0)),
+        "delayed": int(attrs.get("ApproximateNumberOfMessagesDelayed", 0)),
+        "dlq": None,
+        "source": "sqs_queue_attributes",
     }
 
 
 def _operator_api_headers() -> dict[str, str]:
     try:
-        from pod.config import Settings
-
-        return {"X-Token": Settings().internal_api_token}  # pyright: ignore[reportCallIssue]
+        return {"X-Token": _load_settings().internal_api_token}
     except Exception:
         return {}
 
 
 def _operator_api_base() -> str:
     try:
-        from pod.config import Settings
-
-        return Settings().approval_api_url  # pyright: ignore[reportCallIssue]
+        return _load_settings().approval_api_url
     except Exception:
         return "http://localhost:8000"
 
@@ -191,12 +328,14 @@ async def _handle_approval_list(args: dict) -> dict:
             )
             resp.raise_for_status()
             return resp.json()
-    except Exception:
+    except Exception as exc:
         return {
-            "pending_approvals": [],
-            "total": 0,
-            "oldest_age_hours": 0,
+            "status": "unavailable",
+            "pending_approvals": None,
+            "total": None,
             "store_id": store_id,
+            "error_type": type(exc).__name__,
+            "message": str(exc),
         }
 
 
@@ -212,30 +351,39 @@ async def _handle_approval_lookup(args: dict) -> dict:
                 return {"concept_id": concept_id, "status": "not_found"}
             resp.raise_for_status()
             return resp.json()
-    except Exception:
+    except Exception as exc:
         return {
             "concept_id": concept_id,
-            "status": "pending",
+            "status": "unavailable",
             "design_spec": None,
             "seo_data": None,
             "policy_decision": None,
             "asset_preview_url": None,
+            "error_type": type(exc).__name__,
+            "message": str(exc),
         }
 
 
 async def _handle_cost_summary(args: dict) -> dict:
     return {
+        "status": "unavailable",
         "period": args.get("period", "today"),
-        "today_usd": 0.0,
-        "week_usd": 0.0,
-        "budget_usd": 50.0,
-        "budget_remaining_usd": 50.0,
-        "pct_used": 0.0,
+        "today_usd": None,
+        "week_usd": None,
+        "budget_usd": None,
+        "budget_remaining_usd": None,
+        "pct_used": None,
+        "reason": "cost telemetry is not wired yet",
     }
 
 
 async def _handle_audit_tail(_args: dict) -> dict:
-    return {"rows": [], "count": 0}
+    return {
+        "status": "unavailable",
+        "rows": None,
+        "count": None,
+        "reason": "audit log reader is not wired yet",
+    }
 
 
 async def _handle_runbook_list(_args: dict) -> dict:
@@ -289,8 +437,16 @@ async def _handle_concept_list(args: dict) -> dict:
                 "state": state,
                 "store_id": store_id,
             }
-    except Exception:
-        return {"concepts": [], "total": 0, "state": state, "store_id": store_id}
+    except Exception as exc:
+        return {
+            "status": "unavailable",
+            "concepts": None,
+            "total": None,
+            "state": state,
+            "store_id": store_id,
+            "error_type": type(exc).__name__,
+            "message": str(exc),
+        }
 
 
 async def _handle_listing_quality_audit(args: dict) -> dict:

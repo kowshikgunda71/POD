@@ -2,7 +2,12 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from unittest.mock import AsyncMock
 
-from pod.workflows.runner import app, get_settings, get_workflow_graph
+from pod.workflows.runner import (
+    app,
+    close_workflow_resources,
+    get_settings,
+    get_workflow_graph,
+)
 
 
 class FakeSettings:
@@ -34,6 +39,28 @@ class FakeGraph:
         return config
 
 
+class FakeCheckpointer:
+    def __init__(self):
+        self.setup_calls = 0
+
+    async def setup(self):
+        self.setup_calls += 1
+
+
+class FakeCheckpointerContext:
+    def __init__(self):
+        self.checkpointer = FakeCheckpointer()
+        self.enter_calls = 0
+        self.exit_calls = 0
+
+    async def __aenter__(self):
+        self.enter_calls += 1
+        return self.checkpointer
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        self.exit_calls += 1
+
+
 @pytest.fixture
 def fake_graph():
     graph = FakeGraph()
@@ -41,6 +68,33 @@ def fake_graph():
     app.dependency_overrides[get_workflow_graph] = lambda: graph
     yield graph
     app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_workflow_graph_dependency_reuses_checkpointer_until_shutdown(mocker):
+    await close_workflow_resources()
+    context = FakeCheckpointerContext()
+    from_conn = mocker.patch(
+        "pod.workflows.runner.AsyncPostgresSaver.from_conn_string",
+        return_value=context,
+    )
+    graph = FakeGraph()
+    build_graph = mocker.patch("pod.workflows.runner.build_graph", return_value=graph)
+
+    first = get_workflow_graph(FakeSettings())
+    assert await first.__anext__() is graph
+    await first.aclose()
+    second = get_workflow_graph(FakeSettings())
+    assert await second.__anext__() is graph
+    await second.aclose()
+
+    assert from_conn.call_count == 1
+    assert context.enter_calls == 1
+    assert context.checkpointer.setup_calls == 1
+    build_graph.assert_called_once_with(checkpointer=context.checkpointer)
+
+    await close_workflow_resources()
+    assert context.exit_calls == 1
 
 
 @pytest.mark.asyncio
@@ -172,14 +226,22 @@ async def test_resume_workflow_approve_continues_to_publish(fake_graph):
 
 
 @pytest.mark.asyncio
-async def test_resume_workflow_reject_updates_checkpoint_without_publishing(fake_graph):
+async def test_resume_workflow_reject_updates_checkpoint_without_publishing(
+    mocker, fake_graph
+):
+    persist_terminal = mocker.patch("pod.workflows.runner._persist_terminal_listing_state")
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         response = await client.post(
             "/workflows/listing/resume",
             headers={"X-Token": "test-token"},
-            json={"thread_id": "test-thread-id", "decision": "reject"},
+            json={
+                "thread_id": "test-thread-id",
+                "decision": "reject",
+                "concept_id": "concept-1",
+                "listing_id": "corr-1",
+            },
         )
 
     assert response.status_code == 200
@@ -192,3 +254,9 @@ async def test_resume_workflow_reject_updates_checkpoint_without_publishing(fake
             "as_node": "approval",
         }
     ]
+    persist_terminal.assert_awaited_once()
+    assert persist_terminal.call_args.kwargs == {
+        "concept_id": "concept-1",
+        "listing_id": "corr-1",
+        "current_state": "rejected",
+    }

@@ -13,8 +13,8 @@ mcp_servers:
   pod-operator:
     url: http://localhost:8002/mcp
     headers:
-      # Replace this with INTERNAL_API_TOKEN from your local POD .env.
-      X-Token: docker-local-token
+      # Replace this placeholder with INTERNAL_API_TOKEN from your local POD .env.
+      X-Token: replace_with_generated_internal_token_32_chars_min
     description: POD Operator read-only tools (health, queues, approvals, costs, runbooks)
     enabled: true
     connect_timeout: 10

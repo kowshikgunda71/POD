@@ -202,6 +202,22 @@ async def test_invoke_returns_auditable_escalation_when_llm_call_fails(basic_inp
 
 @pytest.mark.asyncio
 async def test_operator_concierge_uses_shared_sidecar_tool_handlers():
+    class FakeOperatorSettings:
+        internal_api_token = "test-token"
+        approval_api_url = "http://approval.test"
+        workflow_runner_api_url = "http://runner.test"
+        hermes_api_url = "http://hermes.test"
+
+    async def ready_probe(_client, *, service, base_url, headers, include_latency):
+        return {
+            "service": service,
+            "url": f"{base_url}/ready",
+            "status": "up",
+            "http_status": 200,
+            "payload": {"status": "ready"},
+            "latency_ms": 1.0 if include_latency else None,
+        }
+
     request = HermesInput(
         role="operator_concierge",
         task_prompt="Check system health",
@@ -220,8 +236,15 @@ async def test_operator_concierge_uses_shared_sidecar_tool_handlers():
         "acompletion",
         new=AsyncMock(side_effect=[first, second]),
     ):
-        with patch("pod.hermes.invoke.litellm.completion_cost", return_value=0.001):
-            result = await invoke(request)
+        with patch(
+            "pod.sidecar.operator_tools._load_settings",
+            return_value=FakeOperatorSettings(),
+        ):
+            with patch("pod.sidecar.operator_tools._ready_probe", new=ready_probe):
+                with patch(
+                    "pod.hermes.invoke.litellm.completion_cost", return_value=0.001
+                ):
+                    result = await invoke(request)
 
     assert result.turns_used == 2
     assert result.tool_calls_succeeded == ["system_health"]

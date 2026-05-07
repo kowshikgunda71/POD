@@ -68,7 +68,7 @@ Send an approval prompt:
 ```bash
 curl -X POST http://localhost:8000/approvals/send \
   -H "Content-Type: application/json" \
-  -H "X-Token: change_me_in_production" \
+  -H "X-Token: $INTERNAL_API_TOKEN" \
   -d '{
     "chat_id": 12345,
     "concept_id": "concept-1",
@@ -82,7 +82,7 @@ Create an owner edit draft for a pending approval:
 ```bash
 curl -X POST http://localhost:8000/operator/approvals/concept-1/edit-draft \
   -H "Content-Type: application/json" \
-  -H "X-Token: docker-local-token" \
+  -H "X-Token: $INTERNAL_API_TOKEN" \
   -d '{
     "requested_by": "daisy",
     "edit_intent": "Make SEO title clearer and add gift tags",
@@ -101,7 +101,7 @@ Submit an edit draft back to the approval packet:
 ```bash
 curl -X POST http://localhost:8000/operator/approvals/concept-1/edit-draft/<draft_id>/submit \
   -H "Content-Type: application/json" \
-  -H "X-Token: docker-local-token" \
+  -H "X-Token: $INTERNAL_API_TOKEN" \
   -d '{"submitted_by": "daisy"}'
 ```
 
@@ -112,7 +112,7 @@ Start a listing workflow:
 ```bash
 curl -X POST http://localhost:8001/workflows/listing/start \
   -H "Content-Type: application/json" \
-  -H "X-Token: docker-local-token" \
+  -H "X-Token: $INTERNAL_API_TOKEN" \
   -d '{
     "concept_id": "concept-1",
     "store_id": "store-1",
@@ -130,7 +130,7 @@ Invoke a Hermes role directly:
 ```bash
 curl -X POST http://localhost:8002/hermes/invoke \
   -H "Content-Type: application/json" \
-  -H "X-Token: docker-local-token" \
+  -H "X-Token: $INTERNAL_API_TOKEN" \
   -d '{
     "role": "queue_triage",
     "task_prompt": "Check queue health and summarize stalled jobs.",

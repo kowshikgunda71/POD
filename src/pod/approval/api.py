@@ -20,8 +20,14 @@ from pod.db import (
     make_engine,
     make_session_factory,
     owner_edit_drafts,
+    workflow_resume_outbox,
 )
-from pod.observability.health import check_database, readiness, required_check
+from pod.observability.health import (
+    check_database,
+    internal_token_check,
+    readiness,
+    required_check,
+)
 from pod.observability.logging import install_request_logging
 from pod.policy.engine import check_policy
 
@@ -34,6 +40,7 @@ class ApprovalSendRequest(BaseModel):
     chat_id: int
     concept_id: str = Field(min_length=1)
     thread_id: str = ""
+    listing_id: str | None = None
     design_preview_url: str = Field(min_length=1)
     design_version_id: str | None = None
 
@@ -55,17 +62,38 @@ def get_telegram_client(settings: Settings = Depends(get_settings)) -> TelegramC
 async def get_db_session(
     settings: Settings = Depends(get_settings),
 ) -> AsyncIterator[Any]:
-    engine = make_engine(settings.database_url)
-    session_factory = make_session_factory(engine)
+    if (
+        getattr(app.state, "db_engine", None) is None
+        or app.state.db_database_url != settings.database_url
+    ):
+        old_engine = getattr(app.state, "db_engine", None)
+        if old_engine is not None:
+            await old_engine.dispose()
+        app.state.db_database_url = settings.database_url
+        app.state.db_engine = make_engine(settings.database_url)
+        app.state.db_session_factory = make_session_factory(app.state.db_engine)
+    session_factory = app.state.db_session_factory
     async with session_factory() as session:
         yield session
-    await engine.dispose()
+
+
+@app.on_event("shutdown")
+async def close_db_engine() -> None:
+    engine = getattr(app.state, "db_engine", None)
+    if engine is not None:
+        await engine.dispose()
+        app.state.db_engine = None
 
 
 def _require_internal_token(
     x_token: str | None = Header(default=None, alias="X-Token"),
     settings: Settings = Depends(get_settings),
 ) -> None:
+    if internal_token_check(settings.internal_api_token)["status"] != "ok":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="internal token is not securely configured",
+        )
     if x_token != settings.internal_api_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -350,10 +378,12 @@ def _approval_request_statement(
     concept_id: str,
     design_version_id: str,
     thread_id: str = "",
+    listing_id: str | None = None,
 ):
     statement = pg_insert(approvals).values(
         approval_id=approval_id,
         concept_id=concept_id,
+        listing_id=listing_id,
         design_version_id=design_version_id,
         thread_id=thread_id,
         decision=None,
@@ -363,6 +393,7 @@ def _approval_request_statement(
         index_elements=[approvals.c.approval_id],
         set_={
             "concept_id": concept_id,
+            "listing_id": listing_id,
             "design_version_id": design_version_id,
             "thread_id": thread_id,
             "decision": None,
@@ -385,9 +416,16 @@ async def _get_approval_context_for_concept(
         return {}
 
     result = await db_session.execute(
-        select(approvals.c.thread_id, approvals.c.decision).where(
-            approvals.c.concept_id == concept_id
+        select(
+            approvals.c.approval_id,
+            approvals.c.concept_id,
+            approvals.c.listing_id,
+            approvals.c.design_version_id,
+            approvals.c.thread_id,
+            approvals.c.decision,
         )
+        .where(approvals.c.concept_id == concept_id)
+        .order_by(approvals.c.requested_at.desc())
     )
     mappings = getattr(result, "mappings", None)
     if mappings is None:
@@ -403,27 +441,144 @@ async def _get_thread_id_for_concept(concept_id: str, db_session: Any | None) ->
 
 async def _resume_workflow_after_decision(
     settings: Settings,
+    outbox_id: str,
     thread_id: str,
     decision: str,
+    db_session: Any | None = None,
+    concept_id: str | None = None,
+    listing_id: str | None = None,
 ) -> None:
     if decision not in TERMINAL_DECISIONS or not thread_id:
         return
 
     try:
+        await _mark_resume_outbox_in_progress(db_session, outbox_id)
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.post(
                 f"{settings.workflow_runner_api_url}/workflows/listing/resume",
-                json={"thread_id": thread_id, "decision": decision},
+                json={
+                    "thread_id": thread_id,
+                    "decision": decision,
+                    "concept_id": concept_id,
+                    "listing_id": listing_id,
+                },
                 headers={"X-Token": settings.internal_api_token},
             )
             response.raise_for_status()
+        await _mark_resume_outbox_succeeded(db_session, outbox_id)
     except Exception as exc:
+        await _mark_resume_outbox_failed(db_session, outbox_id, str(exc))
         log.warning(
             "approval.callback.resume_failed",
+            outbox_id=outbox_id,
             thread_id=thread_id,
             decision=decision,
             error=str(exc),
         )
+
+
+def _resume_outbox_id(approval_id: str) -> str:
+    return f"workflow-resume:{approval_id}"
+
+
+def _resume_outbox_statement(
+    *,
+    approval_id: str,
+    concept_id: str,
+    thread_id: str,
+    decision: str,
+):
+    outbox_id = _resume_outbox_id(approval_id)
+    statement = pg_insert(workflow_resume_outbox).values(
+        outbox_id=outbox_id,
+        approval_id=approval_id,
+        concept_id=concept_id,
+        thread_id=thread_id,
+        decision=decision,
+        status="pending",
+        attempt_count=0,
+        last_error=None,
+    )
+    return statement.on_conflict_do_update(
+        index_elements=[workflow_resume_outbox.c.outbox_id],
+        set_={
+            "thread_id": thread_id,
+            "decision": decision,
+            "status": "pending",
+            "last_error": None,
+            "completed_at": None,
+            "updated_at": datetime.now(timezone.utc),
+        },
+    )
+
+
+async def _update_resume_outbox(
+    db_session: Any | None,
+    outbox_id: str,
+    **values: Any,
+) -> None:
+    if db_session is None:
+        return
+    try:
+        await db_session.execute(
+            workflow_resume_outbox.update()
+            .where(workflow_resume_outbox.c.outbox_id == outbox_id)
+            .values(**values, updated_at=datetime.now(timezone.utc))
+        )
+        await db_session.commit()
+    except Exception as exc:
+        await _rollback_if_possible(db_session)
+        log.warning(
+            "approval.resume_outbox.update_failed",
+            outbox_id=outbox_id,
+            error=str(exc),
+        )
+
+
+async def _mark_resume_outbox_in_progress(
+    db_session: Any | None, outbox_id: str
+) -> None:
+    if db_session is None:
+        return
+    try:
+        await db_session.execute(
+            workflow_resume_outbox.update()
+            .where(workflow_resume_outbox.c.outbox_id == outbox_id)
+            .values(
+                status="in_progress",
+                attempt_count=workflow_resume_outbox.c.attempt_count + 1,
+                updated_at=datetime.now(timezone.utc),
+            )
+        )
+        await db_session.commit()
+    except Exception as exc:
+        await _rollback_if_possible(db_session)
+        log.warning(
+            "approval.resume_outbox.update_failed",
+            outbox_id=outbox_id,
+            error=str(exc),
+        )
+
+
+async def _mark_resume_outbox_succeeded(db_session: Any | None, outbox_id: str) -> None:
+    await _update_resume_outbox(
+        db_session,
+        outbox_id,
+        status="succeeded",
+        last_error=None,
+        completed_at=datetime.now(timezone.utc),
+    )
+
+
+async def _mark_resume_outbox_failed(
+    db_session: Any | None, outbox_id: str, error: str
+) -> None:
+    await _update_resume_outbox(
+        db_session,
+        outbox_id,
+        status="failed",
+        last_error=error[:1000],
+    )
 
 
 async def _record_approval_decision(
@@ -443,10 +598,20 @@ async def _record_approval_decision(
             concept_id, db_session
         )
         thread_id = approval_context.get("thread_id") or ""
+        approval_id = approval_context.get("approval_id") or _approval_id(concept_id)
+        listing_id = approval_context.get("listing_id")
         existing_decision = approval_context.get("decision")
         if existing_decision:
             if existing_decision == decision:
-                await _resume_workflow_after_decision(settings, thread_id, decision)
+                await _resume_workflow_after_decision(
+                    settings,
+                    _resume_outbox_id(approval_id),
+                    thread_id,
+                    decision,
+                    db_session,
+                    concept_id=concept_id,
+                    listing_id=listing_id,
+                )
                 return current_state
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -469,6 +634,15 @@ async def _record_approval_decision(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="pending approval not found",
             )
+        if thread_id:
+            await db_session.execute(
+                _resume_outbox_statement(
+                    approval_id=approval_id,
+                    concept_id=concept_id,
+                    thread_id=thread_id,
+                    decision=decision,
+                )
+            )
         await db_session.commit()
     except HTTPException:
         raise
@@ -482,7 +656,15 @@ async def _record_approval_decision(
         )
         raise
 
-    await _resume_workflow_after_decision(settings, thread_id, decision)
+    await _resume_workflow_after_decision(
+        settings,
+        _resume_outbox_id(approval_id),
+        thread_id,
+        decision,
+        db_session,
+        concept_id=concept_id,
+        listing_id=listing_id,
+    )
     return current_state
 
 
@@ -497,7 +679,7 @@ async def ready(settings: Settings = Depends(get_settings)) -> JSONResponse:
         {
             "database": await check_database(settings.database_url),
             "telegram_bot_token": required_check(settings.telegram_bot_token),
-            "internal_api_token": required_check(settings.internal_api_token),
+            "internal_api_token": internal_token_check(settings.internal_api_token),
         }
     )
     return JSONResponse(payload, status_code=status_code)
@@ -517,6 +699,7 @@ async def send_approval(
                     concept_id=request.concept_id,
                     design_version_id=request.design_version_id or request.concept_id,
                     thread_id=request.thread_id,
+                    listing_id=request.listing_id,
                 )
             )
             await db_session.commit()

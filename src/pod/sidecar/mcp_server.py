@@ -23,8 +23,10 @@ import json
 from typing import Any
 
 import structlog
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
+from pod.config import Settings
+from pod.observability.health import internal_token_check, readiness
 from pod.observability.logging import install_request_logging
 from pod.sidecar.operator_tools import OPERATOR_MCP_TOOLS, call_operator_tool
 
@@ -50,7 +52,27 @@ def _err(id_: Any, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}}
 
 
-@app.post("/mcp")
+def get_settings() -> Settings:
+    return Settings()  # pyright: ignore[reportCallIssue]
+
+
+def _require_internal_token(
+    x_token: str | None = Header(default=None, alias="X-Token"),
+    settings: Settings = Depends(get_settings),
+) -> None:
+    if internal_token_check(settings.internal_api_token)["status"] != "ok":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="internal token is not securely configured",
+        )
+    if x_token != settings.internal_api_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid internal token",
+        )
+
+
+@app.post("/mcp", dependencies=[Depends(_require_internal_token)])
 async def mcp_endpoint(request: Request) -> JSONResponse:
     try:
         body = await request.json()
@@ -124,12 +146,19 @@ async def health() -> dict:
 
 
 @app.get("/ready")
-async def ready() -> dict:
-    return {
-        "status": "ready",
-        "service": "pod-operator-mcp",
-        "tools": len(OPERATOR_MCP_TOOLS),
-    }
+async def ready_endpoint(settings: Settings = Depends(get_settings)) -> JSONResponse:
+    status_code, payload = readiness(
+        {
+            "internal_api_token": internal_token_check(settings.internal_api_token),
+            "operator_tools": {
+                "status": "ok" if OPERATOR_MCP_TOOLS else "missing",
+                "count": str(len(OPERATOR_MCP_TOOLS)),
+            },
+        }
+    )
+    payload["service"] = "pod-operator-mcp"
+    payload["tools"] = len(OPERATOR_MCP_TOOLS)
+    return JSONResponse(payload, status_code=status_code)
 
 
 if __name__ == "__main__":

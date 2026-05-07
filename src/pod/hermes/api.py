@@ -4,7 +4,12 @@ from fastapi.responses import JSONResponse
 from pod.config import Settings
 from pod.contracts.hermes import HermesInput, HermesOutput
 from pod.hermes.invoke import invoke
-from pod.observability.health import check_database, readiness, required_check
+from pod.observability.health import (
+    check_database,
+    internal_token_check,
+    readiness,
+    required_check,
+)
 from pod.observability.logging import install_request_logging
 from pod.sidecar.mcp_server import mcp_endpoint
 
@@ -20,6 +25,11 @@ def _require_internal_token(
     x_token: str | None = Header(default=None, alias="X-Token"),
     settings: Settings = Depends(get_settings),
 ) -> None:
+    if internal_token_check(settings.internal_api_token)["status"] != "ok":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="internal token is not securely configured",
+        )
     if x_token != settings.internal_api_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -39,7 +49,7 @@ async def ready(settings: Settings = Depends(get_settings)) -> JSONResponse:
             "database": await check_database(settings.database_url),
             "openai_api_key": required_check(settings.openai_api_key),
             "anthropic_api_key": required_check(settings.anthropic_api_key),
-            "internal_api_token": required_check(settings.internal_api_token),
+            "internal_api_token": internal_token_check(settings.internal_api_token),
         }
     )
     return JSONResponse(payload, status_code=status_code)

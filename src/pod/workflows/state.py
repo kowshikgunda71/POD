@@ -11,6 +11,9 @@ ListingStateValue = Literal[
     "approval_requested",
     "approved",
     "published",
+    "mock_published",
+    "dry_run_published",
+    "publish_recovery_required",
     "rejected",
     "blocked",
     "dead_letter",
@@ -36,4 +39,12 @@ class ListingState(_ListingStateRequired, total=False):
     approval_id: str
     listing_id: str
     evidence_bundle_id: str
+    publish_idempotency_key: str
+    evidence_error: str | None
+    recovery_required_at: str
+    owner_edit: dict[str, Any] | None
+    concept_created_at: str
+    design_rendered_at: str
+    approved_at: str
+    published_at: str
     error: str | None

@@ -9,6 +9,7 @@ from sqlalchemy.dialects import postgresql
 from pod.approval.api import (
     _approval_request_statement,
     app,
+    close_db_engine,
     get_db_session,
     get_settings,
     get_telegram_client,
@@ -38,6 +39,27 @@ class FakeTelegramClient:
             }
         )
         return {"ok": True, "result": {"message_id": 42}}
+
+
+class FakeEngine:
+    def __init__(self):
+        self.dispose_calls = 0
+
+    async def dispose(self):
+        self.dispose_calls += 1
+
+
+class FakeSessionContext:
+    async def __aenter__(self):
+        return "session"
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        return None
+
+
+class FakeSessionFactory:
+    def __call__(self):
+        return FakeSessionContext()
 
 
 class FakeDbSession:
@@ -92,6 +114,31 @@ class FakeMappingsResult:
 
     def mappings(self):
         return FakeMappings(self.rows)
+
+
+@pytest.mark.asyncio
+async def test_db_session_dependency_reuses_engine_until_shutdown(mocker):
+    await close_db_engine()
+    engine = FakeEngine()
+    make_engine = mocker.patch("pod.approval.api.make_engine", return_value=engine)
+    make_session_factory = mocker.patch(
+        "pod.approval.api.make_session_factory",
+        return_value=FakeSessionFactory(),
+    )
+
+    first = get_db_session(FakeSettings())
+    assert await first.__anext__() == "session"
+    await first.aclose()
+    second = get_db_session(FakeSettings())
+    assert await second.__anext__() == "session"
+    await second.aclose()
+
+    make_engine.assert_called_once_with(FakeSettings.database_url)
+    make_session_factory.assert_called_once_with(engine)
+    assert engine.dispose_calls == 0
+
+    await close_db_engine()
+    assert engine.dispose_calls == 1
 
 
 @pytest.fixture
@@ -314,8 +361,12 @@ async def test_callback_resumes_workflow_after_decision(mocker, fake_db):
     assert resume_route.called
     assert resume_route.calls[0].request.headers["X-Token"] == "test-token"
     assert resume_route.calls[0].request.content == (
-        b'{"thread_id":"thread-123","decision":"approve"}'
+        b'{"thread_id":"thread-123","decision":"approve",'
+        b'"concept_id":"concept-1","listing_id":null}'
     )
+    assert "INSERT INTO workflow_resume_outbox" in fake_db.sql_for(1)
+    assert fake_db.params_for(1)["outbox_id"] == "workflow-resume:approval:concept-1"
+    assert fake_db.params_for(1)["status"] == "pending"
 
 
 @pytest.mark.asyncio
@@ -362,7 +413,7 @@ async def test_operator_decide_resumes_workflow_after_approval(mocker, fake_db):
 
     assert response.status_code == 200
     assert response.json()["current_state"] == "approved"
-    assert fake_db.commits == 1
+    assert fake_db.commits == 3
     assert resume_route.called
     assert resume_route.calls[0].request.headers["X-Token"] == "test-token"
 
@@ -394,8 +445,9 @@ async def test_repeated_same_decision_retries_workflow_resume(mocker, fake_db):
 
     assert response.status_code == 200
     assert response.json()["current_state"] == "approved"
-    assert fake_db.statements == []
-    assert fake_db.commits == 0
+    assert len(fake_db.statements) == 2
+    assert "UPDATE workflow_resume_outbox" in fake_db.sql_for(0)
+    assert fake_db.commits == 2
     assert resume_route.called
 
 

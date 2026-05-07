@@ -23,8 +23,9 @@ class PrintifyClient:
         print_provider_id: int,
         variants: list[dict],
         print_areas: list[dict],
+        idempotency_key: str | None = None,
     ) -> dict:
-        idempotency_key = str(ULID())
+        idempotency_key = idempotency_key or str(ULID())
         r = await self._http.post(
             f"/shops/{self._shop_id}/products.json",
             json={

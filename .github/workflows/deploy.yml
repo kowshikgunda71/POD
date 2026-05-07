@@ -95,6 +95,13 @@ jobs:
             fi
           done
 
+      - name: Deploy smoke test protected surfaces
+        run: |
+          set -a
+          . ./.env
+          set +a
+          scripts/deploy_smoke.sh
+
       - name: Notify Telegram success
         if: success()
         run: |

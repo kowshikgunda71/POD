@@ -28,7 +28,11 @@ def test_compose_defines_replicable_local_services():
     assert "OPENAI_API_KEY=${OPENAI_API_KEY:-docker-local-placeholder}" in compose
     assert "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-docker-local-placeholder}" in compose
     assert "STORE_ID=${STORE_ID:-docker-local-store}" in compose
-    assert "INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-docker-local-token}" in compose
+    assert (
+        'INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env}'
+        in compose
+    )
+    assert "docker-local-token" not in compose
     assert (
         "DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://pod:pod@postgres:5432/pod}"
         in compose
@@ -46,6 +50,14 @@ def test_compose_adds_healthchecks_for_http_services():
     assert "healthcheck:" in compose
     assert "http://localhost:8000/ready" in compose
     assert "depends_on:" in compose
+
+
+def test_compose_binds_local_ports_to_loopback_only():
+    compose = (ROOT / "docker-compose.yml").read_text()
+
+    for port in ("8000", "8001", "8002", "5432", "6379", "9324"):
+        assert f'"127.0.0.1:{port}:' in compose
+        assert f'      - "{port}:' not in compose
 
 
 def test_dockerignore_excludes_local_state_and_secrets():
