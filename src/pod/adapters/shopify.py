@@ -82,6 +82,7 @@ class ShopifyClient:
             "query": _PUBLISH_PRODUCT_MUTATION,
             "variables": {
                 "id": product_id,
+                # TODO: pass store's publication IDs; empty list publishes to zero channels
                 "input": {"publicationIds": []},
             },
         }

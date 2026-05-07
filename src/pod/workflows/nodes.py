@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import json
 from datetime import datetime, timezone
@@ -192,21 +193,25 @@ async def _upload_to_r2(concept_id: str, asset_url: str, settings) -> str:
             r.raise_for_status()
             asset_bytes = r.content
 
-        s3 = boto3.client(
-            "s3",
-            endpoint_url=settings.r2_endpoint_url,
-            aws_access_key_id=settings.r2_access_key_id,
-            aws_secret_access_key=settings.r2_secret_access_key,
-            region_name="auto",
-        )
-        key = f"assets/{concept_id}.png"
-        s3.put_object(
-            Bucket=settings.r2_bucket,
-            Key=key,
-            Body=asset_bytes,
-            ContentType="image/png",
-        )
-        r2_url = f"{settings.r2_endpoint_url}/{settings.r2_bucket}/{key}"
+        def _do_r2_upload() -> str:
+            s3 = boto3.client(
+                "s3",
+                endpoint_url=settings.r2_endpoint_url,
+                aws_access_key_id=settings.r2_access_key_id,
+                aws_secret_access_key=settings.r2_secret_access_key,
+                region_name="auto",
+            )
+            key = f"assets/{concept_id}.png"
+            s3.put_object(
+                Bucket=settings.r2_bucket,
+                Key=key,
+                Body=asset_bytes,
+                ContentType="image/png",
+            )
+            # TODO: add r2_public_base_url to Settings; r2_endpoint_url is the API endpoint, not public CDN
+            return f"{settings.r2_endpoint_url}/{settings.r2_bucket}/{key}"
+
+        r2_url = await asyncio.to_thread(_do_r2_upload)
         log.info("workflow.render.r2_ok", concept_id=concept_id, r2_url=r2_url)
         return r2_url
     except Exception as exc:
@@ -225,13 +230,16 @@ async def _publish_to_marketplace(state: ListingState, settings) -> str:
     description = seo.get("description") or ""
     price = float(seo.get("price", 19.99))
     tags = seo.get("tags") or []
-    image_url = state.get("rendered_asset_url") or _placeholder_asset_url(state["concept_id"])
+    image_url = state.get("rendered_asset_url") or _placeholder_asset_url(
+        state["concept_id"]
+    )
 
     if marketplace == "etsy":
         if not settings.etsy_client_id:
             mock_id = f"mock-etsy-{ULID()}"
             log.info("workflow.publish.mock", marketplace="etsy", listing_id=mock_id)
             return mock_id
+        # TODO: add etsy_access_token to Settings (per-shop OAuth2 bearer token, not client_secret)
         client = EtsyClient(
             client_id=settings.etsy_client_id,
             access_token=settings.etsy_client_secret,
@@ -251,7 +259,9 @@ async def _publish_to_marketplace(state: ListingState, settings) -> str:
     if marketplace == "printify":
         if not settings.printify_api_key:
             mock_id = f"mock-printify-{ULID()}"
-            log.info("workflow.publish.mock", marketplace="printify", listing_id=mock_id)
+            log.info(
+                "workflow.publish.mock", marketplace="printify", listing_id=mock_id
+            )
             return mock_id
         client = PrintifyClient(
             api_key=settings.printify_api_key,
@@ -270,7 +280,7 @@ async def _publish_to_marketplace(state: ListingState, settings) -> str:
         return product_id
 
     if marketplace == "shopify":
-        if not settings.shopify_access_token:
+        if not settings.shopify_access_token or not settings.shopify_store_domain:
             mock_id = f"mock-shopify-{ULID()}"
             log.info("workflow.publish.mock", marketplace="shopify", listing_id=mock_id)
             return mock_id
