@@ -407,7 +407,11 @@ async def test_publish_node_uses_mock_listing_id_when_etsy_not_configured(mocker
         ListingState(
             concept_id="concept-1",
             store_id="store-1",
-            policy_decision={"decision": "pass", "rationale": "ok", "checked_rules": []},
+            policy_decision={
+                "decision": "pass",
+                "rationale": "ok",
+                "checked_rules": [],
+            },
         )
     )
 
@@ -440,7 +444,11 @@ async def test_publish_node_uses_mock_listing_id_when_shopify_not_configured(moc
         ListingState(
             concept_id="concept-1",
             store_id="store-1",
-            policy_decision={"decision": "pass", "rationale": "ok", "checked_rules": []},
+            policy_decision={
+                "decision": "pass",
+                "rationale": "ok",
+                "checked_rules": [],
+            },
         )
     )
 
@@ -473,7 +481,11 @@ async def test_publish_node_passes_store_marketplace_to_build_bundle(mocker):
         ListingState(
             concept_id="concept-1",
             store_id="store-1",
-            policy_decision={"decision": "pass", "rationale": "ok", "checked_rules": []},
+            policy_decision={
+                "decision": "pass",
+                "rationale": "ok",
+                "checked_rules": [],
+            },
         )
     )
 
@@ -496,12 +508,12 @@ async def test_render_node_sets_placeholder_url_when_canva_not_configured(mocker
         return_value=FakeSettings(),
     )
 
-    result = await render_node(
-        ListingState(concept_id="concept-1", store_id="store-1")
-    )
+    result = await render_node(ListingState(concept_id="concept-1", store_id="store-1"))
 
     assert result["current_state"] == "design_rendered"
-    assert result["rendered_asset_url"] == "https://placeholder.pod/assets/concept-1.png"
+    assert (
+        result["rendered_asset_url"] == "https://placeholder.pod/assets/concept-1.png"
+    )
 
 
 @pytest.mark.asyncio

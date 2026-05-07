@@ -11,9 +11,7 @@ from pod.adapters.shopify import ShopifyClient
 @respx.mock
 async def test_create_product_sends_graphql_mutation():
     store_domain = "test-store.myshopify.com"
-    route = respx.post(
-        f"https://{store_domain}/admin/api/2024-10/graphql.json"
-    ).mock(
+    route = respx.post(f"https://{store_domain}/admin/api/2024-10/graphql.json").mock(
         return_value=httpx.Response(
             200,
             json={
@@ -47,9 +45,7 @@ async def test_create_product_sends_graphql_mutation():
 @respx.mock
 async def test_publish_product_sends_publishable_publish():
     store_domain = "test-store.myshopify.com"
-    route = respx.post(
-        f"https://{store_domain}/admin/api/2024-10/graphql.json"
-    ).mock(
+    route = respx.post(f"https://{store_domain}/admin/api/2024-10/graphql.json").mock(
         return_value=httpx.Response(
             200,
             json={
@@ -75,18 +71,14 @@ async def test_publish_product_sends_publishable_publish():
 @respx.mock
 async def test_create_product_raises_on_user_errors():
     store_domain = "test-store.myshopify.com"
-    respx.post(
-        f"https://{store_domain}/admin/api/2024-10/graphql.json"
-    ).mock(
+    respx.post(f"https://{store_domain}/admin/api/2024-10/graphql.json").mock(
         return_value=httpx.Response(
             200,
             json={
                 "data": {
                     "productCreate": {
                         "product": None,
-                        "userErrors": [
-                            {"field": "title", "message": "Title too long"}
-                        ],
+                        "userErrors": [{"field": "title", "message": "Title too long"}],
                     }
                 }
             },
