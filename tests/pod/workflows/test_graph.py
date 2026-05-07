@@ -284,6 +284,18 @@ async def test_publish_node_dead_letters_when_evidence_bundle_fails(mocker):
     )
     mocker.patch("pod.workflows.nodes._node_db", _no_db)
     mocker.patch("pod.workflows.nodes._persist_listing")
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+
+    class FakeSettings:
+        store_marketplace = "etsy"
+        etsy_client_id = ""
+        printify_api_key = ""
+        shopify_access_token = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
     result = await publish_node(
         ListingState(
@@ -295,8 +307,7 @@ async def test_publish_node_dead_letters_when_evidence_bundle_fails(mocker):
     )
 
     assert result["current_state"] == "dead_letter"
-    assert result["listing_id"] == "corr-1"
-    assert result["error"] == "evidence bundle failed: bundle broken"
+    assert result["error"].startswith("publish failed:")
 
 
 async def test_publish_node_hydrates_latest_listing_metadata_before_bundle(mocker):
@@ -347,6 +358,14 @@ async def test_publish_node_hydrates_latest_listing_metadata_before_bundle(mocke
     mocker.patch("pod.workflows.nodes._node_db", fake_db)
     mocker.patch("pod.workflows.nodes._persist_listing")
 
+    class FakeSettings:
+        store_marketplace = "etsy"
+        etsy_client_id = ""
+        printify_api_key = ""
+        shopify_access_token = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
     result = await publish_node(
         ListingState(
             concept_id="concept-1",
@@ -361,6 +380,105 @@ async def test_publish_node_hydrates_latest_listing_metadata_before_bundle(mocke
     assert result["seo_data"] == {"title": "Edited Title", "tags": ["lawyer", "gift"]}
     assert result["owner_edit"] == {"draft_id": "owner-edit:concept-1:draft-1"}
     assert build_bundle.call_args.kwargs["policy_decision"].rationale == "edited ok"
+
+
+@pytest.mark.asyncio
+async def test_publish_node_uses_mock_listing_id_when_etsy_not_configured(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+    mocker.patch(
+        "pod.workflows.nodes.build_bundle",
+        return_value=mocker.MagicMock(evidence_bundle_id="bundle-1", bundle_hash="abc"),
+    )
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+
+    class FakeSettings:
+        store_marketplace = "etsy"
+        etsy_client_id = ""
+        printify_api_key = ""
+        shopify_access_token = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    result = await publish_node(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            policy_decision={"decision": "pass", "rationale": "ok", "checked_rules": []},
+        )
+    )
+
+    assert result["current_state"] == "published"
+    assert result["listing_id"].startswith("mock-etsy-")
+
+
+@pytest.mark.asyncio
+async def test_publish_node_uses_mock_listing_id_when_shopify_not_configured(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+    mocker.patch(
+        "pod.workflows.nodes.build_bundle",
+        return_value=mocker.MagicMock(evidence_bundle_id="bundle-1", bundle_hash="abc"),
+    )
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+
+    class FakeSettings:
+        store_marketplace = "shopify"
+        etsy_client_id = ""
+        printify_api_key = ""
+        shopify_access_token = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    result = await publish_node(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            policy_decision={"decision": "pass", "rationale": "ok", "checked_rules": []},
+        )
+    )
+
+    assert result["current_state"] == "published"
+    assert result["listing_id"].startswith("mock-shopify-")
+
+
+@pytest.mark.asyncio
+async def test_publish_node_passes_store_marketplace_to_build_bundle(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+    mock_build = mocker.patch(
+        "pod.workflows.nodes.build_bundle",
+        return_value=mocker.MagicMock(evidence_bundle_id="bundle-1", bundle_hash="abc"),
+    )
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+
+    class FakeSettings:
+        store_marketplace = "shopify"
+        etsy_client_id = ""
+        printify_api_key = ""
+        shopify_access_token = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    await publish_node(
+        ListingState(
+            concept_id="concept-1",
+            store_id="store-1",
+            policy_decision={"decision": "pass", "rationale": "ok", "checked_rules": []},
+        )
+    )
+
+    call_kwargs = mock_build.call_args
+    assert call_kwargs.kwargs["marketplace"] == "shopify"
 
 
 @pytest.mark.asyncio

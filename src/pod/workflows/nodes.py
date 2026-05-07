@@ -9,7 +9,12 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from ulid import ULID
+
 from pod.adapters.canva import CanvaClient
+from pod.adapters.etsy import EtsyClient
+from pod.adapters.printify import PrintifyClient
+from pod.adapters.shopify import ShopifyClient
 from pod.config import Settings
 from pod.contracts.evidence import BundleTimestamps, PolicyDecision
 from pod.contracts.hermes import HermesInput, HermesOutput
@@ -211,6 +216,82 @@ async def _upload_to_r2(concept_id: str, asset_url: str, settings) -> str:
             concept_id=concept_id,
         )
         return asset_url
+
+
+async def _publish_to_marketplace(state: ListingState, settings) -> str:
+    marketplace = settings.store_marketplace
+    seo = state.get("seo_data") or {}
+    title = seo.get("title") or state.get("concept_id", "untitled")
+    description = seo.get("description") or ""
+    price = float(seo.get("price", 19.99))
+    tags = seo.get("tags") or []
+    image_url = state.get("rendered_asset_url") or _placeholder_asset_url(state["concept_id"])
+
+    if marketplace == "etsy":
+        if not settings.etsy_client_id:
+            mock_id = f"mock-etsy-{ULID()}"
+            log.info("workflow.publish.mock", marketplace="etsy", listing_id=mock_id)
+            return mock_id
+        client = EtsyClient(
+            client_id=settings.etsy_client_id,
+            access_token=settings.etsy_client_secret,
+            shop_id=settings.etsy_shop_id,
+        )
+        result = await client.create_listing(
+            title=title,
+            description=description,
+            price=price,
+            quantity=999,
+            tags=tags[:13],
+        )
+        listing_id = str(result.get("listing_id", ULID()))
+        log.info("workflow.publish.etsy_ok", listing_id=listing_id)
+        return listing_id
+
+    if marketplace == "printify":
+        if not settings.printify_api_key:
+            mock_id = f"mock-printify-{ULID()}"
+            log.info("workflow.publish.mock", marketplace="printify", listing_id=mock_id)
+            return mock_id
+        client = PrintifyClient(
+            api_key=settings.printify_api_key,
+            shop_id=settings.printify_shop_id,
+        )
+        product = await client.create_product(
+            title=title,
+            blueprint_id=3,
+            print_provider_id=1,
+            variants=[],
+            print_areas=[],
+        )
+        product_id = str(product.get("id", ULID()))
+        await client.publish_product(product_id)
+        log.info("workflow.publish.printify_ok", product_id=product_id)
+        return product_id
+
+    if marketplace == "shopify":
+        if not settings.shopify_access_token:
+            mock_id = f"mock-shopify-{ULID()}"
+            log.info("workflow.publish.mock", marketplace="shopify", listing_id=mock_id)
+            return mock_id
+        client = ShopifyClient(
+            store_domain=settings.shopify_store_domain,
+            access_token=settings.shopify_access_token,
+        )
+        product_id = await client.create_product(
+            title=title,
+            description=description,
+            price=price,
+            tags=tags,
+            image_url=image_url,
+        )
+        await client.publish_product(product_id)
+        log.info("workflow.publish.shopify_ok", product_id=product_id)
+        return product_id
+
+    mock_id = f"mock-{marketplace}-{ULID()}"
+    log.warning("workflow.publish.unknown_marketplace", marketplace=marketplace)
+    return mock_id
 
 
 def _correlation_id(state: ListingState) -> str:
@@ -474,6 +555,7 @@ async def publish_node(state: ListingState) -> ListingState:
     async with _node_db() as session:
         state = await _state_with_latest_listing_metadata(state, session)
 
+    settings = Settings()  # pyright: ignore[reportCallIssue]
     now = datetime.now(timezone.utc)
     listing_id = state.get("correlation_id") or state["concept_id"]
 
@@ -485,11 +567,12 @@ async def publish_node(state: ListingState) -> ListingState:
     )
 
     try:
+        marketplace_listing_id = await _publish_to_marketplace(state, settings)
         bundle = await build_bundle(
             concept_id=state["concept_id"],
             store_id=state["store_id"],
-            listing_id=listing_id,
-            marketplace="etsy",
+            listing_id=marketplace_listing_id,
+            marketplace=settings.store_marketplace,
             approval_chain=[],
             asset_urls=[u for u in [state.get("rendered_asset_url")] if u],
             policy_decision=policy_decision,
@@ -509,26 +592,32 @@ async def publish_node(state: ListingState) -> ListingState:
         )
     except Exception as exc:
         log.error(
-            "workflow.evidence.failed",
+            "workflow.publish.failed",
             error=str(exc),
             concept_id=state.get("concept_id"),
         )
-        new_state: ListingState = {
-            **state,
-            "listing_id": listing_id,
-            "current_state": "dead_letter",
-            "error": f"evidence bundle failed: {exc}",
-        }
+        new_state: ListingState = cast(
+            ListingState,
+            {
+                **state,
+                "listing_id": listing_id,
+                "current_state": "dead_letter",
+                "error": f"publish failed: {exc}",
+            },
+        )
         async with _node_db() as session:
             await _persist_listing(new_state, session)
         return new_state
 
-    new_state: ListingState = {
-        **state,
-        "listing_id": listing_id,
-        "evidence_bundle_id": evidence_bundle_id,
-        "current_state": "published",
-    }
+    new_state: ListingState = cast(
+        ListingState,
+        {
+            **state,
+            "listing_id": marketplace_listing_id,
+            "evidence_bundle_id": evidence_bundle_id,
+            "current_state": "published",
+        },
+    )
     async with _node_db() as session:
         await _persist_listing(new_state, session)
     return new_state
