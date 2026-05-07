@@ -15,13 +15,13 @@ mcp_servers:
     headers:
       # Replace this placeholder with INTERNAL_API_TOKEN from your local POD .env.
       X-Token: replace_with_generated_internal_token_32_chars_min
-    description: POD Operator read-only tools (health, queues, approvals, costs, runbooks)
+    description: POD Operator tools (health, queues, approvals, costs, runbooks, owner edits)
     enabled: true
     connect_timeout: 10
     timeout: 60
     tools:
-      # Tight allowlist per Hermes MCP guidance. Add mutating tools only after
-      # audited confirm-gated Operator API endpoints exist.
+      # Tight allowlist per Hermes MCP guidance. Mutating tools require confirm-gated
+      # Operator API endpoints (requires_human_confirmation: true in response).
       include:
         - system_health
         - queue_stats
@@ -35,6 +35,8 @@ mcp_servers:
         - model_cutover_checklist
         - security_self_check
         - self_healing_plan
+        - create_owner_edit_draft
+        - submit_owner_edit_draft
       resources: false
       prompts: false
 

@@ -142,6 +142,48 @@ OPERATOR_MCP_TOOLS: list[dict[str, Any]] = [
             "required": [],
         },
     },
+    {
+        "name": "create_owner_edit_draft",
+        "description": (
+            "Create an owner edit draft for a concept pending approval. "
+            "Proposes title/tag/design changes; optionally uses Hermes agent assist. "
+            "Returns draft with diff and review packet. "
+            "Requires human review before submitting."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "concept_id": {"type": "string"},
+                "edit_intent": {
+                    "type": "string",
+                    "description": "Human-readable description of what to change",
+                },
+                "manual_patch": {
+                    "type": "object",
+                    "description": "Explicit metadata fields to override",
+                },
+                "agent_assist": {"type": "boolean", "default": True},
+                "requested_by": {"type": "string"},
+            },
+            "required": ["concept_id", "edit_intent", "requested_by"],
+        },
+    },
+    {
+        "name": "submit_owner_edit_draft",
+        "description": (
+            "Submit an approved owner edit draft to reset the approval cycle. "
+            "Requires human confirmation before calling."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "concept_id": {"type": "string"},
+                "draft_id": {"type": "string"},
+                "submitted_by": {"type": "string"},
+            },
+            "required": ["concept_id", "draft_id", "submitted_by"],
+        },
+    },
 ]
 
 
@@ -492,6 +534,72 @@ async def _handle_self_healing_plan(args: dict) -> dict:
     )
 
 
+async def _handle_create_owner_edit_draft(args: dict) -> dict:
+    concept_id = args.get("concept_id", "")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                f"{_operator_api_base()}/operator/approvals/{concept_id}/edit-draft",
+                json={
+                    "edit_intent": args.get("edit_intent", ""),
+                    "manual_patch": args.get("manual_patch", {}),
+                    "agent_assist": args.get("agent_assist", True),
+                    "requested_by": args.get("requested_by", ""),
+                },
+                headers=_operator_api_headers(),
+            )
+            if resp.status_code == 404:
+                return {"concept_id": concept_id, "status": "not_found"}
+            if resp.status_code == 409:
+                return {
+                    "concept_id": concept_id,
+                    "status": "conflict",
+                    "detail": resp.json().get("detail"),
+                }
+            resp.raise_for_status()
+            return {**resp.json(), "requires_human_confirmation": True}
+    except Exception as exc:
+        return {
+            "concept_id": concept_id,
+            "status": "unavailable",
+            "requires_human_confirmation": True,
+            "error_type": type(exc).__name__,
+            "message": str(exc),
+        }
+
+
+async def _handle_submit_owner_edit_draft(args: dict) -> dict:
+    concept_id = args.get("concept_id", "")
+    draft_id = args.get("draft_id", "")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                f"{_operator_api_base()}/operator/approvals/{concept_id}/edit-draft/{draft_id}/submit",
+                json={"submitted_by": args.get("submitted_by", "")},
+                headers=_operator_api_headers(),
+            )
+            if resp.status_code == 404:
+                return {"concept_id": concept_id, "draft_id": draft_id, "status": "not_found"}
+            if resp.status_code == 409:
+                return {
+                    "concept_id": concept_id,
+                    "draft_id": draft_id,
+                    "status": "conflict",
+                    "detail": resp.json().get("detail"),
+                }
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as exc:
+        return {
+            "concept_id": concept_id,
+            "draft_id": draft_id,
+            "status": "unavailable",
+            "requires_human_confirmation": True,
+            "error_type": type(exc).__name__,
+            "message": str(exc),
+        }
+
+
 OPERATOR_TOOL_HANDLERS: dict[str, ToolHandler] = {
     "system_health": _handle_system_health,
     "queue_stats": _handle_queue_stats,
@@ -505,6 +613,8 @@ OPERATOR_TOOL_HANDLERS: dict[str, ToolHandler] = {
     "model_cutover_checklist": _handle_model_cutover_checklist,
     "security_self_check": _handle_security_self_check,
     "self_healing_plan": _handle_self_healing_plan,
+    "create_owner_edit_draft": _handle_create_owner_edit_draft,
+    "submit_owner_edit_draft": _handle_submit_owner_edit_draft,
 }
 
 

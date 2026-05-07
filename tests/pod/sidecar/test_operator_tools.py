@@ -1,6 +1,8 @@
 import json
 
+import httpx
 import pytest
+import respx
 from httpx import ASGITransport, AsyncClient
 
 from pod.hermes.executor import execute_tool
@@ -180,3 +182,170 @@ async def test_security_tools_are_available_through_shared_operator_catalog():
     assert "findings" in check
     assert "safe_auto_actions" in plan
     assert "manual_confirmation_required" in plan
+
+
+@pytest.mark.asyncio
+async def test_owner_edit_tools_in_mcp_catalog():
+    tool_names = {tool["name"] for tool in OPERATOR_MCP_TOOLS}
+    assert "create_owner_edit_draft" in tool_names
+    assert "submit_owner_edit_draft" in tool_names
+
+
+@pytest.mark.asyncio
+async def test_create_owner_edit_draft_calls_approval_api(mocker):
+    mocker.patch(
+        "pod.sidecar.operator_tools._load_settings",
+        return_value=FakeOperatorSettings(),
+    )
+    draft_response = {
+        "draft_id": "owner-edit:concept-1:abc",
+        "concept_id": "concept-1",
+        "status": "draft",
+        "diff": {"title": ["old title", "new title"]},
+        "review_packet": {},
+    }
+
+    with respx.mock:
+        respx.post("http://approval.test/operator/approvals/concept-1/edit-draft").mock(
+            return_value=httpx.Response(200, json=draft_response)
+        )
+        result = await call_operator_tool(
+            "create_owner_edit_draft",
+            {
+                "concept_id": "concept-1",
+                "edit_intent": "fix the title",
+                "manual_patch": {"title": "new title"},
+                "agent_assist": False,
+                "requested_by": "operator",
+            },
+        )
+
+    assert result["draft_id"] == "owner-edit:concept-1:abc"
+    assert result["status"] == "draft"
+    assert result["requires_human_confirmation"] is True
+
+
+@pytest.mark.asyncio
+async def test_create_owner_edit_draft_returns_not_found_on_404(mocker):
+    mocker.patch(
+        "pod.sidecar.operator_tools._load_settings",
+        return_value=FakeOperatorSettings(),
+    )
+
+    with respx.mock:
+        respx.post("http://approval.test/operator/approvals/missing/edit-draft").mock(
+            return_value=httpx.Response(404)
+        )
+        result = await call_operator_tool(
+            "create_owner_edit_draft",
+            {
+                "concept_id": "missing",
+                "edit_intent": "fix",
+                "requested_by": "operator",
+            },
+        )
+
+    assert result["status"] == "not_found"
+    assert result["concept_id"] == "missing"
+
+
+@pytest.mark.asyncio
+async def test_create_owner_edit_draft_returns_conflict_on_409(mocker):
+    mocker.patch(
+        "pod.sidecar.operator_tools._load_settings",
+        return_value=FakeOperatorSettings(),
+    )
+
+    with respx.mock:
+        respx.post("http://approval.test/operator/approvals/concept-1/edit-draft").mock(
+            return_value=httpx.Response(409, json={"detail": "approval already decided"})
+        )
+        result = await call_operator_tool(
+            "create_owner_edit_draft",
+            {
+                "concept_id": "concept-1",
+                "edit_intent": "fix",
+                "requested_by": "operator",
+            },
+        )
+
+    assert result["status"] == "conflict"
+    assert result["detail"] == "approval already decided"
+
+
+@pytest.mark.asyncio
+async def test_create_owner_edit_draft_returns_unavailable_when_api_down(mocker):
+    mocker.patch(
+        "pod.sidecar.operator_tools._load_settings",
+        return_value=FakeOperatorSettings(),
+    )
+
+    with respx.mock:
+        respx.post("http://approval.test/operator/approvals/concept-1/edit-draft").mock(
+            side_effect=httpx.ConnectError("connection refused")
+        )
+        result = await call_operator_tool(
+            "create_owner_edit_draft",
+            {
+                "concept_id": "concept-1",
+                "edit_intent": "fix",
+                "requested_by": "operator",
+            },
+        )
+
+    assert result["status"] == "unavailable"
+    assert result["requires_human_confirmation"] is True
+
+
+@pytest.mark.asyncio
+async def test_submit_owner_edit_draft_calls_approval_api(mocker):
+    mocker.patch(
+        "pod.sidecar.operator_tools._load_settings",
+        return_value=FakeOperatorSettings(),
+    )
+    submit_response = {
+        "concept_id": "concept-1",
+        "draft_id": "owner-edit:concept-1:abc",
+        "status": "submitted",
+        "new_approval_id": "approval:concept-1:v2",
+    }
+
+    with respx.mock:
+        respx.post(
+            "http://approval.test/operator/approvals/concept-1/edit-draft/owner-edit:concept-1:abc/submit"
+        ).mock(return_value=httpx.Response(200, json=submit_response))
+        result = await call_operator_tool(
+            "submit_owner_edit_draft",
+            {
+                "concept_id": "concept-1",
+                "draft_id": "owner-edit:concept-1:abc",
+                "submitted_by": "operator",
+            },
+        )
+
+    assert result["status"] == "submitted"
+    assert result["new_approval_id"] == "approval:concept-1:v2"
+
+
+@pytest.mark.asyncio
+async def test_submit_owner_edit_draft_returns_not_found_on_404(mocker):
+    mocker.patch(
+        "pod.sidecar.operator_tools._load_settings",
+        return_value=FakeOperatorSettings(),
+    )
+
+    with respx.mock:
+        respx.post(
+            "http://approval.test/operator/approvals/concept-1/edit-draft/bad-draft/submit"
+        ).mock(return_value=httpx.Response(404))
+        result = await call_operator_tool(
+            "submit_owner_edit_draft",
+            {
+                "concept_id": "concept-1",
+                "draft_id": "bad-draft",
+                "submitted_by": "operator",
+            },
+        )
+
+    assert result["status"] == "not_found"
+    assert result["draft_id"] == "bad-draft"
