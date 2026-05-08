@@ -134,6 +134,40 @@ async def test_start_listing_workflow_invokes_graph(fake_graph):
 
 
 @pytest.mark.asyncio
+async def test_start_listing_workflow_uses_stable_thread_for_idempotency_key(
+    fake_graph,
+):
+    payload = {
+        "concept_id": "concept-1",
+        "store_id": "store-1",
+        "correlation_id": "corr-1",
+        "idempotency_key": "msg-1",
+        "concept_data": {"seed": "billable hours joke"},
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        first = await client.post(
+            "/workflows/listing/start",
+            headers={"X-Token": "test-token"},
+            json=payload,
+        )
+        second = await client.post(
+            "/workflows/listing/start",
+            headers={"X-Token": "test-token"},
+            json=payload,
+        )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["thread_id"] == second.json()["thread_id"]
+    assert fake_graph.configs == [
+        {"configurable": {"thread_id": first.json()["thread_id"]}},
+        {"configurable": {"thread_id": first.json()["thread_id"]}},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_unknown_workflow_returns_404(fake_graph):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -229,7 +263,9 @@ async def test_resume_workflow_approve_continues_to_publish(fake_graph):
 async def test_resume_workflow_reject_updates_checkpoint_without_publishing(
     mocker, fake_graph
 ):
-    persist_terminal = mocker.patch("pod.workflows.runner._persist_terminal_listing_state")
+    persist_terminal = mocker.patch(
+        "pod.workflows.runner._persist_terminal_listing_state"
+    )
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:

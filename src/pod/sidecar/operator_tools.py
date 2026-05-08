@@ -579,7 +579,11 @@ async def _handle_submit_owner_edit_draft(args: dict) -> dict:
                 headers=_operator_api_headers(),
             )
             if resp.status_code == 404:
-                return {"concept_id": concept_id, "draft_id": draft_id, "status": "not_found"}
+                return {
+                    "concept_id": concept_id,
+                    "draft_id": draft_id,
+                    "status": "not_found",
+                }
             if resp.status_code == 409:
                 return {
                     "concept_id": concept_id,

@@ -258,7 +258,9 @@ async def test_create_owner_edit_draft_returns_conflict_on_409(mocker):
 
     with respx.mock:
         respx.post("http://approval.test/operator/approvals/concept-1/edit-draft").mock(
-            return_value=httpx.Response(409, json={"detail": "approval already decided"})
+            return_value=httpx.Response(
+                409, json={"detail": "approval already decided"}
+            )
         )
         result = await call_operator_tool(
             "create_owner_edit_draft",

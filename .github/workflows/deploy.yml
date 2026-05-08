@@ -72,7 +72,7 @@ jobs:
         run: docker compose run --rm app uv run alembic upgrade head
 
       - name: Start app services
-        run: docker compose up -d
+        run: docker compose --profile workers up -d
 
       - name: Health check all services
         run: |

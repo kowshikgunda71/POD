@@ -41,6 +41,13 @@ Run tests inside the app container:
 docker compose run --rm app uv run pytest -q
 ```
 
+Run the supervised queue worker and Telegram approval bot after filling the
+required `.env` values:
+
+```bash
+docker compose --profile workers up -d queue-worker telegram-bot
+```
+
 Useful service URLs:
 
 - Approval API: `http://localhost:8000`

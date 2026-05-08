@@ -133,6 +133,72 @@ services:
       postgres:
         condition: service_healthy
 
+  queue-worker:
+    profiles: ["workers"]
+    build:
+      context: .
+    command:
+      - uv
+      - run
+      - python
+      - -m
+      - pod.queue.worker
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://pod:pod@postgres:5432/pod}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - SQS_QUEUE_URL=${SQS_QUEUE_URL:-http://elasticmq:9324/000000000000/concept_ingest.fifo}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-local}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-local}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-docker-local-placeholder}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-docker-local-placeholder}
+      - STORE_ID=${STORE_ID:-docker-local-store}
+      - "INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env}"
+      - APPROVAL_API_URL=${APPROVAL_API_URL:-http://app:8000}
+      - WORKFLOW_RUNNER_API_URL=${WORKFLOW_RUNNER_API_URL:-http://workflow-runner:8000}
+    depends_on:
+      workflow-runner:
+        condition: service_healthy
+      elasticmq:
+        condition: service_started
+
+  telegram-bot:
+    profiles: ["workers"]
+    build:
+      context: .
+    command:
+      - uv
+      - run
+      - python
+      - -m
+      - pod.approval.bot
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://pod:pod@postgres:5432/pod}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - SQS_QUEUE_URL=${SQS_QUEUE_URL:-http://elasticmq:9324/000000000000/concept_ingest.fifo}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-local}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-local}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-docker-local-placeholder}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-docker-local-placeholder}
+      - STORE_ID=${STORE_ID:-docker-local-store}
+      - "INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env}"
+      - APPROVAL_API_URL=${APPROVAL_API_URL:-http://app:8000}
+      - WORKFLOW_RUNNER_API_URL=${WORKFLOW_RUNNER_API_URL:-http://workflow-runner:8000}
+    depends_on:
+      app:
+        condition: service_healthy
+      workflow-runner:
+        condition: service_healthy
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -158,6 +224,8 @@ services:
     image: softwaremill/elasticmq-native:1.6.12
     ports:
       - "127.0.0.1:9324:9324"
+    volumes:
+      - ./config/elasticmq.conf:/opt/elasticmq.conf:ro
 
 volumes:
   postgres_data:

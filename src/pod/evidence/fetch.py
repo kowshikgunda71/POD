@@ -50,7 +50,9 @@ async def safe_fetch_bytes(
     ) as client:
         async with client.stream("GET", url) as response:
             response.raise_for_status()
-            content_type = response.headers.get("content-type", "").split(";")[0].lower()
+            content_type = (
+                response.headers.get("content-type", "").split(";")[0].lower()
+            )
             if allowed_content_types and content_type not in allowed_content_types:
                 raise UnsafeFetchError(f"unexpected content type: {content_type}")
 

@@ -64,7 +64,15 @@ fi
 
 docker compose exec -T postgres psql -U pod -d pod -tAc \
   "SELECT version_num FROM alembic_version" |
-  grep -q "0006_add_ops_schema_constraints"
+  grep -q "0007_expand_listing_state_constraint"
+
+for service in queue-worker telegram-bot; do
+  if ! docker compose ps --status running --services | grep -qx "${service}"; then
+    echo "Expected ${service} to be running"
+    docker compose ps "${service}"
+    exit 1
+  fi
+done
 
 python - <<'PY'
 import socket

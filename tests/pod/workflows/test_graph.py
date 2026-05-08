@@ -11,6 +11,8 @@ from pod.contracts.hermes import HermesOutput
 import pytest
 
 from pod.workflows.nodes import (
+    MarketplacePublishResult,
+    PartialMarketplacePublishError,
     _publish_to_marketplace,
     _state_with_latest_listing_metadata,
     _listing_metadata,
@@ -108,7 +110,9 @@ def _approval_context() -> dict:
     }
 
 
-def _patch_approved_publish_context(mocker, approved_at: datetime | None = None) -> None:
+def _patch_approved_publish_context(
+    mocker, approved_at: datetime | None = None
+) -> None:
     mocker.patch(
         "pod.workflows.nodes._approval_chain_for_concept",
         return_value=_approval_chain(approved_at),
@@ -347,7 +351,6 @@ async def test_publish_node_dead_letters_when_evidence_bundle_fails(mocker):
         side_effect=lambda s, _: s,
     )
     _patch_approved_publish_context(mocker)
-    _patch_approved_publish_context(mocker)
 
     class FakeSettings:
         store_marketplace = "etsy"
@@ -357,9 +360,7 @@ async def test_publish_node_dead_letters_when_evidence_bundle_fails(mocker):
 
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
-    result = await publish_node(
-        _publishable_state()
-    )
+    result = await publish_node(_publishable_state())
 
     assert result["current_state"] == "dead_letter"
     assert result["error"].startswith("evidence finalization failed:")
@@ -554,9 +555,7 @@ async def test_publish_node_uses_mock_state_when_etsy_not_configured(mocker):
 
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
-    result = await publish_node(
-        _publishable_state()
-    )
+    result = await publish_node(_publishable_state())
 
     assert result["current_state"] == "mock_published"
     assert result["listing_id"].startswith("mock-etsy-")
@@ -612,9 +611,7 @@ async def test_publish_node_uses_mock_state_when_shopify_not_configured(mocker):
 
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
-    result = await publish_node(
-        _publishable_state()
-    )
+    result = await publish_node(_publishable_state())
 
     assert result["current_state"] == "mock_published"
     assert result["listing_id"].startswith("mock-shopify-")
@@ -643,9 +640,7 @@ async def test_publish_node_uses_dry_run_state_when_runtime_is_dry_run(mocker):
 
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
-    result = await publish_node(
-        _publishable_state()
-    )
+    result = await publish_node(_publishable_state())
 
     assert result["current_state"] == "dry_run_published"
     assert result["listing_id"].startswith("mock-etsy-")
@@ -680,6 +675,103 @@ async def test_publish_node_production_missing_etsy_credentials_dead_letters(moc
 
     assert result["current_state"] == "dead_letter"
     assert "Etsy credentials are required" in result["error"]
+    build_bundle.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_publish_node_dead_letters_when_marketplace_id_persist_fails(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
+    mocker.patch(
+        "pod.workflows.nodes._publish_to_marketplace",
+        return_value=MarketplacePublishResult(
+            listing_id="etsy-123",
+            idempotency_key="idem-123",
+            dry_run=False,
+        ),
+    )
+    persist_calls = []
+
+    async def fake_persist(state, _session, *, fail_loud=False):
+        persist_calls.append((state, fail_loud))
+        if fail_loud:
+            raise RuntimeError("listing metadata insert failed")
+
+    mocker.patch("pod.workflows.nodes._persist_listing", side_effect=fake_persist)
+    build_bundle = mocker.patch("pod.workflows.nodes.build_bundle")
+
+    class FakeSettings:
+        runtime_mode = "production"
+        store_marketplace = "etsy"
+        etsy_client_id = "etsy-client"
+        etsy_client_secret = "etsy-secret"
+        etsy_access_token = "etsy-token"
+        etsy_shop_id = "shop-1"
+        etsy_listing_state = "draft"
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    result = await publish_node(
+        _publishable_state(
+            rendered_asset_url="https://cdn.example.com/concept-1.png",
+        )
+    )
+
+    assert result["current_state"] == "dead_letter"
+    assert result["error"] == "publish failed: listing metadata insert failed"
+    assert result["listing_id"] == "etsy-123"
+    assert result["publish_idempotency_key"] == "idem-123"
+    assert persist_calls[0][0]["listing_id"] == "etsy-123"
+    assert persist_calls[0][1] is True
+    assert persist_calls[-1][0]["listing_id"] == "etsy-123"
+    assert persist_calls[-1][0]["publish_idempotency_key"] == "idem-123"
+    assert persist_calls[-1][1] is False
+    build_bundle.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_publish_node_preserves_partial_marketplace_id_when_followup_fails(
+    mocker,
+):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
+    mocker.patch(
+        "pod.workflows.nodes._publish_to_marketplace",
+        side_effect=PartialMarketplacePublishError(
+            "Etsy listing created but activation failed: activate down",
+            listing_id="etsy-123",
+            idempotency_key="idem-123",
+        ),
+    )
+    persist = mocker.patch("pod.workflows.nodes._persist_listing")
+    build_bundle = mocker.patch("pod.workflows.nodes.build_bundle")
+
+    class FakeSettings:
+        runtime_mode = "production"
+        store_marketplace = "etsy"
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    result = await publish_node(
+        _publishable_state(
+            rendered_asset_url="https://cdn.example.com/concept-1.png",
+        )
+    )
+
+    assert result["current_state"] == "dead_letter"
+    assert result["listing_id"] == "etsy-123"
+    assert result["publish_idempotency_key"] == "idem-123"
+    assert "activation failed" in result["error"]
+    assert persist.call_args.args[0]["listing_id"] == "etsy-123"
+    assert persist.call_args.kwargs["fail_loud"] is True
     build_bundle.assert_not_called()
 
 
@@ -729,6 +821,97 @@ async def test_publish_node_recovery_required_when_evidence_persist_fails(mocker
 
 
 @pytest.mark.asyncio
+async def test_publish_node_raises_when_recovery_required_persist_fails(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
+    mocker.patch(
+        "pod.workflows.nodes.build_bundle",
+        return_value=mocker.MagicMock(evidence_bundle_id="bundle-1", bundle_hash="abc"),
+    )
+    mocker.patch(
+        "pod.workflows.nodes.persist_bundle",
+        side_effect=RuntimeError("db evidence insert failed"),
+    )
+    upload_bundle = mocker.patch("pod.workflows.nodes.upload_bundle_to_r2")
+
+    async def fake_persist(state, _session, *, fail_loud=False):
+        if state.get("current_state") == "publish_recovery_required" and fail_loud:
+            raise RuntimeError("recovery state insert failed")
+
+    mocker.patch("pod.workflows.nodes._persist_listing", side_effect=fake_persist)
+
+    class FakeSettings:
+        runtime_mode = "production"
+        store_marketplace = "etsy"
+        etsy_client_id = "etsy-client"
+        etsy_client_secret = "etsy-secret"
+        etsy_access_token = "etsy-token"
+        etsy_shop_id = "shop-1"
+        etsy_listing_state = "draft"
+
+    etsy_client = mocker.AsyncMock()
+    etsy_client.create_listing.return_value = {"listing_id": 123}
+    mocker.patch("pod.workflows.nodes.EtsyClient", return_value=etsy_client)
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    with pytest.raises(RuntimeError, match="recovery state insert failed"):
+        await publish_node(
+            _publishable_state(
+                rendered_asset_url="https://cdn.example.com/concept-1.png",
+            )
+        )
+
+    upload_bundle.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_publish_node_raises_when_final_published_persist_fails(mocker):
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
+    mocker.patch(
+        "pod.workflows.nodes._publish_to_marketplace",
+        return_value=MarketplacePublishResult(
+            listing_id="etsy-123",
+            idempotency_key="idem-123",
+            dry_run=False,
+        ),
+    )
+    mocker.patch(
+        "pod.workflows.nodes.build_bundle",
+        return_value=mocker.MagicMock(evidence_bundle_id="bundle-1", bundle_hash="abc"),
+    )
+    mocker.patch("pod.workflows.nodes.persist_bundle")
+    mocker.patch("pod.workflows.nodes.upload_bundle_to_r2")
+
+    async def fake_persist(state, _session, *, fail_loud=False):
+        if state.get("current_state") == "published" and fail_loud:
+            raise RuntimeError("published state insert failed")
+
+    mocker.patch("pod.workflows.nodes._persist_listing", side_effect=fake_persist)
+
+    class FakeSettings:
+        runtime_mode = "production"
+        store_marketplace = "etsy"
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    with pytest.raises(RuntimeError, match="published state insert failed"):
+        await publish_node(
+            _publishable_state(
+                rendered_asset_url="https://cdn.example.com/concept-1.png",
+            )
+        )
+
+
+@pytest.mark.asyncio
 async def test_publish_node_passes_store_marketplace_to_build_bundle(mocker):
     mocker.patch("pod.workflows.nodes._node_db", _no_db)
     mocker.patch("pod.workflows.nodes._persist_listing")
@@ -750,9 +933,7 @@ async def test_publish_node_passes_store_marketplace_to_build_bundle(mocker):
 
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
-    await publish_node(
-        _publishable_state()
-    )
+    await publish_node(_publishable_state())
 
     call_kwargs = mock_build.call_args
     assert call_kwargs.kwargs["marketplace"] == "shopify"
@@ -817,6 +998,35 @@ async def test_publish_to_marketplace_activates_etsy_listing_when_configured(moc
 
 
 @pytest.mark.asyncio
+async def test_publish_to_marketplace_preserves_etsy_id_when_activation_fails(mocker):
+    class FakeSettings:
+        store_marketplace = "etsy"
+        etsy_client_id = "etsy-client"
+        etsy_client_secret = "etsy-secret"
+        etsy_access_token = "etsy-token"
+        etsy_shop_id = "shop-1"
+        etsy_listing_state = "active"
+
+    etsy_client = mocker.AsyncMock()
+    etsy_client.create_listing.return_value = {"listing_id": 123}
+    etsy_client.activate_listing.side_effect = RuntimeError("activation down")
+    mocker.patch("pod.workflows.nodes.EtsyClient", return_value=etsy_client)
+
+    with pytest.raises(PartialMarketplacePublishError) as exc:
+        await _publish_to_marketplace(
+            ListingState(
+                concept_id="concept-1",
+                store_id="store-1",
+                seo_data={"title": "Lawyer Mug", "tags": ["lawyer"]},
+            ),
+            FakeSettings(),
+        )
+
+    assert exc.value.listing_id == "123"
+    assert "activation failed" in str(exc.value)
+
+
+@pytest.mark.asyncio
 async def test_publish_to_marketplace_uses_printify_catalog_settings(mocker):
     class FakeSettings:
         store_marketplace = "printify"
@@ -850,6 +1060,64 @@ async def test_publish_to_marketplace_uses_printify_catalog_settings(mocker):
     )
     printify_client.upload_image.assert_called_once()
     printify_client.publish_product.assert_called_once_with("product-123")
+
+
+@pytest.mark.asyncio
+async def test_publish_to_marketplace_preserves_printify_id_when_publish_fails(
+    mocker,
+):
+    class FakeSettings:
+        store_marketplace = "printify"
+        printify_api_key = "printify-token"
+        printify_shop_id = "shop-1"
+        printify_blueprint_id = 99
+        printify_print_provider_id = 88
+
+    printify_client = mocker.AsyncMock()
+    printify_client.upload_image.return_value = {"id": "image-123"}
+    printify_client.create_product.return_value = {"id": "product-123"}
+    printify_client.publish_product.side_effect = RuntimeError("publish down")
+    mocker.patch("pod.workflows.nodes.PrintifyClient", return_value=printify_client)
+
+    with pytest.raises(PartialMarketplacePublishError) as exc:
+        await _publish_to_marketplace(
+            ListingState(
+                concept_id="concept-1",
+                store_id="store-1",
+                seo_data={"title": "Lawyer Mug", "tags": ["lawyer"]},
+            ),
+            FakeSettings(),
+        )
+
+    assert exc.value.listing_id == "product-123"
+    assert "publish failed" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_publish_to_marketplace_preserves_shopify_id_when_publish_fails(mocker):
+    class FakeSettings:
+        store_marketplace = "shopify"
+        shopify_access_token = "shopify-token"
+        shopify_store_domain = "shop.example"
+        shopify_publication_ids = "pub-1"
+
+    shopify_client = mocker.AsyncMock()
+    shopify_client.create_product.return_value = "gid://shopify/Product/123"
+    shopify_client.publish_product.side_effect = RuntimeError("publish down")
+    mocker.patch("pod.workflows.nodes.ShopifyClient", return_value=shopify_client)
+
+    with pytest.raises(PartialMarketplacePublishError) as exc:
+        await _publish_to_marketplace(
+            ListingState(
+                concept_id="concept-1",
+                store_id="store-1",
+                seo_data={"title": "Lawyer Mug", "tags": ["lawyer"]},
+            ),
+            FakeSettings(),
+        )
+
+    assert exc.value.listing_id == "gid://shopify/Product/123"
+    assert "publish failed" in str(exc.value)
 
 
 @pytest.mark.asyncio

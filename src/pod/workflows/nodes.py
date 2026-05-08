@@ -67,6 +67,13 @@ class PublishInvariantError(RuntimeError):
     pass
 
 
+class PartialMarketplacePublishError(RuntimeError):
+    def __init__(self, message: str, *, listing_id: str, idempotency_key: str):
+        super().__init__(message)
+        self.listing_id = listing_id
+        self.idempotency_key = idempotency_key
+
+
 @dataclass(frozen=True)
 class MarketplacePublishResult:
     listing_id: str
@@ -83,7 +90,11 @@ def _is_production(settings) -> bool:
 
 
 def _mock_publish_state(settings) -> Literal["mock_published", "dry_run_published"]:
-    return "dry_run_published" if _runtime_mode(settings) == "dry_run" else "mock_published"
+    return (
+        "dry_run_published"
+        if _runtime_mode(settings) == "dry_run"
+        else "mock_published"
+    )
 
 
 def _csv_values(value: str | list[str] | tuple[str, ...] | None) -> list[str]:
@@ -148,8 +159,12 @@ async def _node_db() -> AsyncGenerator[Any, None]:
         yield session
 
 
-async def _persist_listing(state: ListingState, session) -> None:
+async def _persist_listing(
+    state: ListingState, session, *, fail_loud: bool = False
+) -> None:
     if session is None:
+        if fail_loud:
+            raise RuntimeError("listing persistence unavailable")
         return
     try:
         metadata = _listing_metadata(state)
@@ -174,6 +189,8 @@ async def _persist_listing(state: ListingState, session) -> None:
         await session.commit()
     except Exception as exc:
         log.warning("workflow.db.persist_failed", error=str(exc))
+        if fail_loud:
+            raise
 
 
 async def _persist_evidence_bundle(bundle, session) -> None:
@@ -529,7 +546,10 @@ async def _publish_to_marketplace(
             mock_id = f"mock-etsy-{ULID()}"
             log.info("workflow.publish.mock", marketplace="etsy", listing_id=mock_id)
             return MarketplacePublishResult(mock_id, idempotency_key, dry_run=True)
-        if _is_production(settings) and getattr(settings, "etsy_listing_state", "") == "active":
+        if (
+            _is_production(settings)
+            and getattr(settings, "etsy_listing_state", "") == "active"
+        ):
             if not getattr(settings, "etsy_taxonomy_id", 0):
                 raise RuntimeError("Etsy taxonomy ID is required before activation")
             if not getattr(settings, "etsy_shipping_profile_id", 0):
@@ -557,7 +577,14 @@ async def _publish_to_marketplace(
             raise RuntimeError("Etsy create_listing response missing listing_id")
         listing_id = str(listing_id)
         if getattr(settings, "etsy_listing_state", "draft") == "active":
-            await client.activate_listing(listing_id)
+            try:
+                await client.activate_listing(listing_id)
+            except Exception as exc:
+                raise PartialMarketplacePublishError(
+                    f"Etsy listing created but activation failed: {exc}",
+                    listing_id=listing_id,
+                    idempotency_key=idempotency_key,
+                ) from exc
         log.info(
             "workflow.publish.etsy_ok",
             listing_id=listing_id,
@@ -608,7 +635,9 @@ async def _publish_to_marketplace(
                     "placeholders": [
                         {
                             "position": placeholder,
-                            "images": [{"id": image_id, "x": 0.5, "y": 0.5, "scale": 1}],
+                            "images": [
+                                {"id": image_id, "x": 0.5, "y": 0.5, "scale": 1}
+                            ],
                         }
                     ],
                 }
@@ -628,7 +657,14 @@ async def _publish_to_marketplace(
         if not product_id:
             raise RuntimeError("Printify create_product response missing id")
         product_id = str(product_id)
-        await client.publish_product(product_id)
+        try:
+            await client.publish_product(product_id)
+        except Exception as exc:
+            raise PartialMarketplacePublishError(
+                f"Printify product created but publish failed: {exc}",
+                listing_id=product_id,
+                idempotency_key=idempotency_key,
+            ) from exc
         log.info("workflow.publish.printify_ok", product_id=product_id)
         return MarketplacePublishResult(product_id, idempotency_key)
 
@@ -655,7 +691,14 @@ async def _publish_to_marketplace(
             tags=tags,
             image_url=image_url,
         )
-        await client.publish_product(product_id, publication_ids)
+        try:
+            await client.publish_product(product_id, publication_ids)
+        except Exception as exc:
+            raise PartialMarketplacePublishError(
+                f"Shopify product created but publish failed: {exc}",
+                listing_id=product_id,
+                idempotency_key=idempotency_key,
+            ) from exc
         log.info("workflow.publish.shopify_ok", product_id=product_id)
         return MarketplacePublishResult(product_id, idempotency_key)
 
@@ -947,6 +990,8 @@ async def publish_node(state: ListingState) -> ListingState:
     state = _state_with_timestamp(state, "approved_at", approved_at)
     listing_id = state.get("correlation_id") or state["concept_id"]
     idempotency_key = state.get("publish_idempotency_key") or str(ULID())
+    marketplace_listing_id = listing_id
+    publish_idempotency_key = idempotency_key
     state = cast(ListingState, {**state, "publish_idempotency_key": idempotency_key})
 
     policy_raw = state.get("policy_decision") or {}
@@ -960,6 +1005,7 @@ async def publish_node(state: ListingState) -> ListingState:
         _assert_publish_invariants(state, approval_context, approval_chain)
         publish_result = await _publish_to_marketplace(state, settings)
         marketplace_listing_id = publish_result.listing_id
+        publish_idempotency_key = publish_result.idempotency_key
         mutation_state = cast(
             ListingState,
             {
@@ -969,9 +1015,14 @@ async def publish_node(state: ListingState) -> ListingState:
             },
         )
         async with _node_db() as session:
-            await _persist_listing(mutation_state, session)
+            await _persist_listing(
+                mutation_state, session, fail_loud=not publish_result.dry_run
+            )
         state = mutation_state
     except Exception as exc:
+        if isinstance(exc, PartialMarketplacePublishError):
+            marketplace_listing_id = exc.listing_id
+            publish_idempotency_key = exc.idempotency_key
         log.error(
             "workflow.publish.failed",
             error=str(exc),
@@ -981,13 +1032,18 @@ async def publish_node(state: ListingState) -> ListingState:
             ListingState,
             {
                 **state,
-                "listing_id": listing_id,
+                "listing_id": marketplace_listing_id,
+                "publish_idempotency_key": publish_idempotency_key,
                 "current_state": "dead_letter",
                 "error": f"publish failed: {exc}",
             },
         )
         async with _node_db() as session:
-            await _persist_listing(new_state, session)
+            await _persist_listing(
+                new_state,
+                session,
+                fail_loud=isinstance(exc, PartialMarketplacePublishError),
+            )
         return new_state
 
     try:
@@ -1022,9 +1078,7 @@ async def publish_node(state: ListingState) -> ListingState:
             marketplace_listing_id=marketplace_listing_id,
         )
         recovery_state = (
-            "publish_recovery_required"
-            if not publish_result.dry_run
-            else "dead_letter"
+            "publish_recovery_required" if not publish_result.dry_run else "dead_letter"
         )
         new_state: ListingState = cast(
             ListingState,
@@ -1038,7 +1092,9 @@ async def publish_node(state: ListingState) -> ListingState:
             },
         )
         async with _node_db() as session:
-            await _persist_listing(new_state, session)
+            await _persist_listing(
+                new_state, session, fail_loud=not publish_result.dry_run
+            )
         return new_state
 
     new_state: ListingState = cast(
@@ -1053,7 +1109,7 @@ async def publish_node(state: ListingState) -> ListingState:
         },
     )
     async with _node_db() as session:
-        await _persist_listing(new_state, session)
+        await _persist_listing(new_state, session, fail_loud=not publish_result.dry_run)
     return new_state
 
 

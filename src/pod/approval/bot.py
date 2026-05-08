@@ -66,7 +66,10 @@ class ApprovalBot:
     async def poll_forever(self, offset: int = 0, delay_seconds: float = 1.0) -> None:
         next_offset = offset
         while True:
-            next_offset = await self.poll_once(next_offset)
+            try:
+                next_offset = await self.poll_once(next_offset)
+            except Exception as exc:
+                log.error("approval.bot.poll_failed", error=str(exc))
             await asyncio.sleep(delay_seconds)
 
 
@@ -77,3 +80,20 @@ def build_bot_from_settings(approval_api_url: str | None = None) -> ApprovalBot:
         approval_api_url=approval_api_url or settings.approval_api_url,
         internal_api_token=settings.internal_api_token,
     )
+
+
+async def run_from_settings(delay_seconds: float = 1.0) -> None:
+    settings = Settings()  # pyright: ignore[reportCallIssue]
+    if not settings.telegram_bot_token:
+        raise RuntimeError("telegram_bot_token is required for approval bot")
+    if not settings.internal_api_token:
+        raise RuntimeError("internal_api_token is required for approval bot")
+    await build_bot_from_settings().poll_forever(delay_seconds=delay_seconds)
+
+
+def main() -> None:
+    asyncio.run(run_from_settings())
+
+
+if __name__ == "__main__":
+    main()

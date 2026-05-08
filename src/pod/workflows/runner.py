@@ -26,6 +26,7 @@ class WorkflowStartRequest(BaseModel):
     concept_id: str = Field(min_length=1)
     store_id: str = Field(min_length=1)
     correlation_id: str | None = None
+    idempotency_key: str | None = None
     concept_data: dict[str, Any] = {}
 
 
@@ -154,7 +155,11 @@ async def start_workflow(
             detail="unknown workflow",
         )
 
-    thread_id = str(uuid.uuid4())
+    thread_id = (
+        str(uuid.uuid5(uuid.NAMESPACE_URL, f"pod:listing:{request.idempotency_key}"))
+        if request.idempotency_key
+        else str(uuid.uuid4())
+    )
     config = {"configurable": {"thread_id": thread_id}}
     initial_state = {
         "concept_id": request.concept_id,

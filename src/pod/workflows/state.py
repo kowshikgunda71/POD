@@ -4,6 +4,7 @@ ListingStateValue = Literal[
     "concept_ingested",
     "research_complete",
     "design_spec_ready",
+    "render_started",
     "design_rendered",
     "seo_complete",
     "policy_checked",

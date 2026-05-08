@@ -1,6 +1,6 @@
 import pytest
 
-from pod.approval.bot import ApprovalBot, build_bot_from_settings
+from pod.approval.bot import ApprovalBot, build_bot_from_settings, run_from_settings
 
 
 class FakeResponse:
@@ -106,3 +106,33 @@ def test_build_bot_from_settings_uses_configured_approval_url(mocker):
     telegram_client.assert_called_once_with("telegram-token")
     assert bot._approval_api_url == "http://app:8000"
     assert bot._internal_api_token == "internal-token"
+
+
+@pytest.mark.asyncio
+async def test_run_from_settings_requires_telegram_token(mocker):
+    class FakeSettings:
+        telegram_bot_token = ""
+        approval_api_url = "http://app:8000"
+        internal_api_token = "internal-token"
+
+    mocker.patch("pod.approval.bot.Settings", return_value=FakeSettings())
+
+    with pytest.raises(RuntimeError, match="telegram_bot_token is required"):
+        await run_from_settings()
+
+
+@pytest.mark.asyncio
+async def test_run_from_settings_polls_forever(mocker):
+    class FakeSettings:
+        telegram_bot_token = "telegram-token"
+        approval_api_url = "http://app:8000"
+        internal_api_token = "internal-token"
+
+    bot = mocker.AsyncMock()
+    build_bot = mocker.patch("pod.approval.bot.build_bot_from_settings")
+    build_bot.return_value = bot
+    mocker.patch("pod.approval.bot.Settings", return_value=FakeSettings())
+
+    await run_from_settings(delay_seconds=0.25)
+
+    bot.poll_forever.assert_awaited_once_with(delay_seconds=0.25)

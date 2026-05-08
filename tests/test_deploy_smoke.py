@@ -9,6 +9,7 @@ def test_deploy_workflow_runs_protected_surface_smoke_script():
 
     assert "scripts/deploy_smoke.sh" in deploy
     assert ". ./.env" in deploy
+    assert "docker compose --profile workers up -d" in deploy
 
 
 def test_deploy_smoke_checks_auth_mcp_migrations_and_local_infra():
@@ -18,5 +19,6 @@ def test_deploy_smoke_checks_auth_mcp_migrations_and_local_infra():
     assert "http://localhost:8002/mcp" in smoke
     assert 'unauthorized_code}" != "401"' in smoke
     assert "security_self_check" in smoke
-    assert "0006_add_ops_schema_constraints" in smoke
+    assert "0007_expand_listing_state_constraint" in smoke
+    assert "queue-worker telegram-bot" in smoke or "queue-worker" in smoke
     assert "socket.create_connection" in smoke
