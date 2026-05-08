@@ -111,6 +111,7 @@ def _state_for_decision(decision: str) -> str:
         "reject": "rejected",
         "block": "blocked",
         "queue": "approval_requested",
+        "needs_edits": "needs_edits",
     }[decision]
 
 
@@ -134,6 +135,60 @@ def _string_list(value: Any) -> list[str]:
     return []
 
 
+def _money(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    try:
+        return f"${float(value):.2f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _first_value(*values: Any) -> Any:
+    for value in values:
+        if value not in (None, "", [], {}):
+            return value
+    return None
+
+
+def _evidence_readiness(metadata: dict, workflow_state: str | None) -> str:
+    if metadata.get("evidence_bundle_id"):
+        return "ready"
+    if workflow_state == "publish_recovery_required":
+        return "recovery_required"
+    if workflow_state in {"published", "mock_published", "dry_run_published"}:
+        return "missing_bundle"
+    return "pending"
+
+
+def _approval_publish_context_from_settings(
+    settings: Settings, seo_data: dict | None = None
+) -> dict[str, Any]:
+    seo_data = seo_data or {}
+    runtime_mode = settings.runtime_mode
+    marketplace = settings.store_marketplace
+    price = _first_value(seo_data.get("price"), 19.99)
+    if runtime_mode == "production":
+        if marketplace == "etsy":
+            publish_effect = f"etsy_{settings.etsy_listing_state}"
+        else:
+            publish_effect = f"{marketplace}_live_publish"
+    elif runtime_mode == "dry_run":
+        publish_effect = "dry_run_published"
+    else:
+        publish_effect = "mock_published"
+    return {
+        "runtime_mode": runtime_mode,
+        "marketplace": marketplace,
+        "price": price,
+        "publish_effect": publish_effect,
+        "external_mutation": runtime_mode == "production",
+        "etsy_listing_state": settings.etsy_listing_state
+        if marketplace == "etsy"
+        else None,
+    }
+
+
 def _review_packet(approval: dict, listing: dict | None) -> dict:
     listing = listing or {}
     metadata = _metadata_from_listing(listing)
@@ -143,12 +198,33 @@ def _review_packet(approval: dict, listing: dict | None) -> dict:
     policy_decision = metadata.get("policy_decision") or {}
     audit_result = metadata.get("audit_result") or {}
 
-    title = seo_data.get("title") or concept_data.get("title")
+    title = _first_value(seo_data.get("title"), concept_data.get("title"))
+    description = _first_value(
+        seo_data.get("description"), concept_data.get("description")
+    )
     tags = _string_list(seo_data.get("tags")) or _string_list(concept_data.get("tags"))
     preview_url = metadata.get("rendered_asset_url")
     workflow_state = listing.get("state")
     policy = policy_decision.get("decision")
     audit_readiness = audit_result.get("readiness")
+    owner_edit_raw = metadata.get("owner_edit")
+    owner_edit = owner_edit_raw if isinstance(owner_edit_raw, dict) else {}
+    needs_edits_raw = metadata.get("needs_edits")
+    needs_edits = needs_edits_raw if isinstance(needs_edits_raw, dict) else {}
+    publish_context_raw = metadata.get("approval_publish_context")
+    publish_context = (
+        publish_context_raw if isinstance(publish_context_raw, dict) else {}
+    )
+    price = _first_value(
+        seo_data.get("price"), design_spec.get("price"), publish_context.get("price")
+    )
+    marketplace_target = _first_value(
+        metadata.get("marketplace"),
+        metadata.get("store_marketplace"),
+        design_spec.get("marketplace"),
+        publish_context.get("marketplace"),
+    )
+    evidence_readiness = _evidence_readiness(metadata, workflow_state)
 
     risks: list[str] = []
     if not preview_url or preview_url == "pending":
@@ -163,29 +239,63 @@ def _review_packet(approval: dict, listing: dict | None) -> dict:
         risks.append(f"audit_{audit_readiness}")
     if workflow_state == "dead_letter":
         risks.append("workflow_dead_letter")
+    if evidence_readiness == "recovery_required":
+        risks.append("evidence_recovery_required")
 
     if workflow_state == "dead_letter" or policy == "fail":
         recommended_action = "block"
+        recommendation_rationale = "Blocking issue found before approval."
+    elif workflow_state == "needs_edits":
+        recommended_action = "needs_edits"
+        recommendation_rationale = "Daisy requested edits before approval."
     elif risks:
-        recommended_action = "review"
+        recommended_action = "needs_edits"
+        recommendation_rationale = "Review warnings before approving."
     elif approval.get("decision") is None:
         recommended_action = "approve"
+        recommendation_rationale = "No blocking risks found in the current packet."
     else:
         recommended_action = "decided"
+        recommendation_rationale = "Approval already has a recorded decision."
 
     return {
         "concept_id": approval.get("concept_id") or listing.get("concept_id"),
         "workflow_state": workflow_state,
         "preview_url": preview_url,
         "listing_title": title,
+        "seo_title": seo_data.get("title"),
+        "description": description,
         "tags": tags,
         "product_type": design_spec.get("product_type"),
         "template_id": design_spec.get("template_id"),
+        "price": price,
+        "price_display": _money(price),
+        "marketplace_target": marketplace_target,
         "policy_decision": policy,
         "policy_rationale": policy_decision.get("rationale"),
         "audit_readiness": audit_readiness,
+        "audit_summary": audit_result.get("summary"),
+        "blocking_issues": audit_result.get("blocking_issues") or [],
+        "warnings": audit_result.get("warnings") or [],
+        "evidence_readiness": evidence_readiness,
+        "evidence_bundle_id": metadata.get("evidence_bundle_id"),
+        "owner_edit": owner_edit,
+        "owner_edit_diff": owner_edit.get("diff") or {},
+        "owner_edit_questions": owner_edit.get("questions") or [],
+        "needs_edits": needs_edits,
+        "approval_publish_context": publish_context,
+        "runtime_mode": publish_context.get("runtime_mode"),
+        "publish_effect": publish_context.get("publish_effect"),
+        "external_mutation": publish_context.get("external_mutation"),
         "risks": risks,
         "recommended_action": recommended_action,
+        "recommended_action_label": {
+            "approve": "Approve",
+            "needs_edits": "Needs edits",
+            "block": "Block",
+            "decided": "Already decided",
+        }.get(recommended_action, "Review"),
+        "recommendation_rationale": recommendation_rationale,
     }
 
 
@@ -359,6 +469,40 @@ async def _approval_and_listing(concept_id: str, db_session: Any) -> tuple[dict,
             status_code=status.HTTP_404_NOT_FOUND, detail="listing not found"
         )
     return _row_dict(approval_row), _row_dict(listing_row)
+
+
+async def _listing_for_concept(concept_id: str, db_session: Any | None) -> dict | None:
+    if db_session is None:
+        return None
+    try:
+        result = await db_session.execute(
+            select(listings).where(listings.c.concept_id == concept_id)
+        )
+        mappings = getattr(result, "mappings", None)
+        if mappings is None:
+            return None
+        return _row_dict(mappings().first())
+    except Exception as exc:
+        log.warning(
+            "approval.listing_context_fetch_failed",
+            concept_id=concept_id,
+            error=str(exc),
+        )
+        return None
+
+
+async def _listing_for_approval_context(
+    concept_id: str, listing_id: str | None, db_session: Any
+) -> dict | None:
+    if not listing_id:
+        return None
+    statement = select(listings).where(listings.c.concept_id == concept_id)
+    statement = statement.where(listings.c.listing_id == listing_id)
+    result = await db_session.execute(statement)
+    mappings = getattr(result, "mappings", None)
+    if mappings is None:
+        return None
+    return _row_dict(mappings().first())
 
 
 def _labeled_columns(table, prefix: str):
@@ -590,8 +734,77 @@ async def _record_approval_decision(
     db_session: Any | None,
 ) -> str:
     current_state = _state_for_decision(decision)
-    if decision == "queue" or db_session is None:
+    if decision == "queue":
         return current_state
+    if db_session is None:
+        return current_state
+    if decision == "needs_edits":
+        try:
+            approval_context = await _get_approval_context_for_concept(
+                concept_id, db_session
+            )
+            if not approval_context:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="pending approval not found",
+                )
+            if approval_context.get("decision"):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="approval already decided",
+                )
+            listing_id = approval_context.get("listing_id")
+            if not listing_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="listing context unavailable",
+                )
+            listing = await _listing_for_approval_context(
+                concept_id, listing_id, db_session
+            )
+            if not listing:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="listing not found",
+                )
+            if listing.get("state") != "approval_requested":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="approval is not awaiting edits",
+                )
+            requested_at = datetime.now(timezone.utc).isoformat()
+            metadata = dict(_metadata_from_listing(listing))
+            metadata["needs_edits"] = {
+                "requested_by": decided_by,
+                "requested_at": requested_at,
+                "source": "approval_callback",
+            }
+            update = (
+                listings.update()
+                .where(listings.c.concept_id == concept_id)
+                .where(listings.c.listing_id == listing["listing_id"])
+                .where(listings.c.state == "approval_requested")
+                .values(state="needs_edits", metadata=metadata)
+            )
+            result = await db_session.execute(update)
+            if getattr(result, "rowcount", None) == 0:
+                await _rollback_if_possible(db_session)
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="approval is not awaiting edits",
+                )
+            await db_session.commit()
+            return current_state
+        except HTTPException:
+            raise
+        except Exception as exc:
+            await _rollback_if_possible(db_session)
+            log.exception(
+                "approval.needs_edits.persist_failed",
+                concept_id=concept_id,
+                error_type=type(exc).__name__,
+            )
+            raise
 
     try:
         approval_context = await _get_approval_context_for_concept(
@@ -617,6 +830,25 @@ async def _record_approval_decision(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="approval already decided",
             )
+        if decision == "approve" and approval_context.get("approval_id"):
+            if not listing_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="listing context unavailable",
+                )
+            listing = await _listing_for_approval_context(
+                concept_id, listing_id, db_session
+            )
+            if not listing:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="listing context unavailable",
+                )
+            if listing.get("state") == "needs_edits":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="approval packet needs edits",
+                )
 
         result = await db_session.execute(
             approvals.update()
@@ -688,14 +920,16 @@ async def ready(settings: Settings = Depends(get_settings)) -> JSONResponse:
 @app.post("/approvals/send", dependencies=[Depends(_require_internal_token)])
 async def send_approval(
     request: ApprovalSendRequest,
+    settings: Settings = Depends(get_settings),
     telegram: TelegramClient = Depends(get_telegram_client),
     db_session: Any | None = Depends(get_db_session),
 ) -> dict:
+    approval_id = _approval_id(request.concept_id)
     if db_session is not None:
         try:
             await db_session.execute(
                 _approval_request_statement(
-                    approval_id=_approval_id(request.concept_id),
+                    approval_id=approval_id,
                     concept_id=request.concept_id,
                     design_version_id=request.design_version_id or request.concept_id,
                     thread_id=request.thread_id,
@@ -712,18 +946,59 @@ async def send_approval(
             )
             raise
 
+    listing = await _listing_for_concept(request.concept_id, db_session)
+    fallback_listing = {
+        "listing_id": request.listing_id or request.concept_id,
+        "concept_id": request.concept_id,
+        "state": "approval_requested",
+        "metadata": {
+            "rendered_asset_url": request.design_preview_url,
+        },
+    }
+    approval_context = {
+        "approval_id": approval_id,
+        "concept_id": request.concept_id,
+        "design_version_id": request.design_version_id or request.concept_id,
+        "thread_id": request.thread_id,
+        "listing_id": request.listing_id,
+        "decision": None,
+    }
+    packet_listing = listing or fallback_listing
+    if listing is not None:
+        packet_listing = dict(listing)
+        metadata = dict(_metadata_from_listing(packet_listing))
+        if not metadata.get("rendered_asset_url"):
+            metadata["rendered_asset_url"] = request.design_preview_url
+        if not isinstance(metadata.get("approval_publish_context"), dict):
+            seo_data = (
+                metadata.get("seo_data")
+                if isinstance(metadata.get("seo_data"), dict)
+                else {}
+            )
+            metadata["approval_publish_context"] = (
+                _approval_publish_context_from_settings(settings, seo_data)
+            )
+        packet_listing["metadata"] = metadata
+    else:
+        fallback_listing["metadata"]["approval_publish_context"] = (
+            _approval_publish_context_from_settings(settings)
+        )
+    review_packet = _review_packet(approval_context, packet_listing)
+
     result = await telegram.send_approval_prompt(
         chat_id=request.chat_id,
         concept_id=request.concept_id,
         design_preview_url=request.design_preview_url,
+        review_packet=review_packet,
     )
 
     message_id = result.get("result", {}).get("message_id")
     return {
-        "approval_id": _approval_id(request.concept_id),
+        "approval_id": approval_id,
         "concept_id": request.concept_id,
         "status": "approval_requested",
         "telegram_message_id": message_id,
+        "review_packet": review_packet,
     }
 
 
@@ -739,7 +1014,10 @@ async def handle_callback(
     except (ValueError, KeyError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="callback data must be one of approve|reject|block|queue:<concept_id>",
+            detail=(
+                "callback data must be one of "
+                "approve|reject|block|needs_edits|queue:<concept_id>"
+            ),
         ) from exc
 
     current_state = await _record_approval_decision(
@@ -975,7 +1253,8 @@ async def submit_owner_edit_draft(
     ):
         _raise_stale_edit_draft()
 
-    metadata = draft["merged_metadata"]
+    metadata = dict(draft["merged_metadata"])
+    metadata.pop("needs_edits", None)
     policy_decision, audit_result = _policy_and_audit_for_owner_edit(metadata)
     submitted_metadata = {
         **metadata,

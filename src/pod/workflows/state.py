@@ -10,6 +10,7 @@ ListingStateValue = Literal[
     "policy_checked",
     "audit_complete",
     "approval_requested",
+    "needs_edits",
     "approved",
     "published",
     "mock_published",
@@ -44,6 +45,8 @@ class ListingState(_ListingStateRequired, total=False):
     evidence_error: str | None
     recovery_required_at: str
     owner_edit: dict[str, Any] | None
+    needs_edits: dict[str, Any] | None
+    approval_publish_context: dict[str, Any]
     concept_created_at: str
     design_rendered_at: str
     approved_at: str

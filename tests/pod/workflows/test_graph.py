@@ -123,6 +123,38 @@ def _patch_approved_publish_context(
     )
 
 
+def _publish_context(
+    *,
+    runtime_mode: str = "local",
+    marketplace: str = "etsy",
+    price: float = 19.99,
+    publish_effect: str | None = None,
+    external_mutation: bool | None = None,
+    etsy_listing_state: str = "draft",
+) -> dict:
+    if publish_effect is None:
+        if runtime_mode == "production":
+            publish_effect = (
+                f"etsy_{etsy_listing_state}"
+                if marketplace == "etsy"
+                else f"{marketplace}_live_publish"
+            )
+        elif runtime_mode == "dry_run":
+            publish_effect = "dry_run_published"
+        else:
+            publish_effect = "mock_published"
+    return {
+        "runtime_mode": runtime_mode,
+        "marketplace": marketplace,
+        "price": price,
+        "publish_effect": publish_effect,
+        "external_mutation": runtime_mode == "production"
+        if external_mutation is None
+        else external_mutation,
+        "etsy_listing_state": etsy_listing_state if marketplace == "etsy" else None,
+    }
+
+
 def _publishable_state(**overrides) -> ListingState:
     state = {
         "concept_id": "concept-1",
@@ -137,6 +169,7 @@ def _publishable_state(**overrides) -> ListingState:
             "checked_rules": [],
         },
         "audit_result": {"readiness": "approve_ready"},
+        "approval_publish_context": _publish_context(),
     }
     state.update(overrides)
     return ListingState(**state)
@@ -582,7 +615,11 @@ async def test_publish_node_fails_closed_without_matching_approval(mocker):
 
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
-    result = await publish_node(_publishable_state())
+    result = await publish_node(
+        _publishable_state(
+            approval_publish_context=_publish_context(marketplace="shopify")
+        )
+    )
 
     assert result["current_state"] == "dead_letter"
     assert result["error"] == "publish failed: missing current approved approval"
@@ -611,7 +648,11 @@ async def test_publish_node_uses_mock_state_when_shopify_not_configured(mocker):
 
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
-    result = await publish_node(_publishable_state())
+    result = await publish_node(
+        _publishable_state(
+            approval_publish_context=_publish_context(marketplace="shopify")
+        )
+    )
 
     assert result["current_state"] == "mock_published"
     assert result["listing_id"].startswith("mock-shopify-")
@@ -640,10 +681,41 @@ async def test_publish_node_uses_dry_run_state_when_runtime_is_dry_run(mocker):
 
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
-    result = await publish_node(_publishable_state())
+    result = await publish_node(
+        _publishable_state(
+            approval_publish_context=_publish_context(runtime_mode="dry_run")
+        )
+    )
 
     assert result["current_state"] == "dry_run_published"
     assert result["listing_id"].startswith("mock-etsy-")
+
+
+@pytest.mark.asyncio
+async def test_publish_node_rejects_changed_approval_publish_context(mocker):
+    publish = mocker.patch("pod.workflows.nodes._publish_to_marketplace")
+    mocker.patch("pod.workflows.nodes._node_db", _no_db)
+    mocker.patch("pod.workflows.nodes._persist_listing")
+    mocker.patch(
+        "pod.workflows.nodes._state_with_latest_listing_metadata",
+        side_effect=lambda s, _: s,
+    )
+    _patch_approved_publish_context(mocker)
+
+    class FakeSettings:
+        runtime_mode = "dry_run"
+        store_marketplace = "etsy"
+        etsy_client_id = ""
+        printify_api_key = ""
+        shopify_access_token = ""
+
+    mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
+
+    result = await publish_node(_publishable_state())
+
+    assert result["current_state"] == "dead_letter"
+    assert result["error"] == "publish failed: approval publish context changed"
+    publish.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -670,6 +742,7 @@ async def test_publish_node_production_missing_etsy_credentials_dead_letters(moc
     result = await publish_node(
         _publishable_state(
             rendered_asset_url="https://cdn.example.com/concept-1.png",
+            approval_publish_context=_publish_context(runtime_mode="production"),
         )
     )
 
@@ -718,6 +791,7 @@ async def test_publish_node_dead_letters_when_marketplace_id_persist_fails(mocke
     result = await publish_node(
         _publishable_state(
             rendered_asset_url="https://cdn.example.com/concept-1.png",
+            approval_publish_context=_publish_context(runtime_mode="production"),
         )
     )
 
@@ -763,6 +837,7 @@ async def test_publish_node_preserves_partial_marketplace_id_when_followup_fails
     result = await publish_node(
         _publishable_state(
             rendered_asset_url="https://cdn.example.com/concept-1.png",
+            approval_publish_context=_publish_context(runtime_mode="production"),
         )
     )
 
@@ -811,6 +886,7 @@ async def test_publish_node_recovery_required_when_evidence_persist_fails(mocker
     result = await publish_node(
         _publishable_state(
             rendered_asset_url="https://cdn.example.com/concept-1.png",
+            approval_publish_context=_publish_context(runtime_mode="production"),
         )
     )
 
@@ -862,6 +938,7 @@ async def test_publish_node_raises_when_recovery_required_persist_fails(mocker):
         await publish_node(
             _publishable_state(
                 rendered_asset_url="https://cdn.example.com/concept-1.png",
+                approval_publish_context=_publish_context(runtime_mode="production"),
             )
         )
 
@@ -907,6 +984,7 @@ async def test_publish_node_raises_when_final_published_persist_fails(mocker):
         await publish_node(
             _publishable_state(
                 rendered_asset_url="https://cdn.example.com/concept-1.png",
+                approval_publish_context=_publish_context(runtime_mode="production"),
             )
         )
 
@@ -933,7 +1011,11 @@ async def test_publish_node_passes_store_marketplace_to_build_bundle(mocker):
 
     mocker.patch("pod.workflows.nodes.Settings", return_value=FakeSettings())
 
-    await publish_node(_publishable_state())
+    await publish_node(
+        _publishable_state(
+            approval_publish_context=_publish_context(marketplace="shopify")
+        )
+    )
 
     call_kwargs = mock_build.call_args
     assert call_kwargs.kwargs["marketplace"] == "shopify"

@@ -64,7 +64,7 @@ fi
 
 docker compose exec -T postgres psql -U pod -d pod -tAc \
   "SELECT version_num FROM alembic_version" |
-  grep -q "0007_expand_listing_state_constraint"
+  grep -q "0008_add_needs_edits_listing_state"
 
 for service in queue-worker telegram-bot; do
   if ! docker compose ps --status running --services | grep -qx "${service}"; then

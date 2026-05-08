@@ -22,6 +22,9 @@ class FakeSettings:
     database_url = "postgresql+asyncpg://pod:pod@localhost:5432/pod"
     approval_api_url = "http://localhost:8000"
     workflow_runner_api_url = "http://localhost:8001"
+    runtime_mode = "local"
+    store_marketplace = "etsy"
+    etsy_listing_state = "draft"
 
 
 class FakeTelegramClient:
@@ -29,13 +32,18 @@ class FakeTelegramClient:
         self.prompts: list[dict] = []
 
     async def send_approval_prompt(
-        self, chat_id: int, concept_id: str, design_preview_url: str
+        self,
+        chat_id: int,
+        concept_id: str,
+        design_preview_url: str,
+        review_packet: dict | None = None,
     ) -> dict:
         self.prompts.append(
             {
                 "chat_id": chat_id,
                 "concept_id": concept_id,
                 "design_preview_url": design_preview_url,
+                "review_packet": review_packet,
             }
         )
         return {"ok": True, "result": {"message_id": 42}}
@@ -210,17 +218,27 @@ async def test_send_approval_triggers_telegram_prompt(fake_telegram):
         )
 
     assert response.status_code == 200
-    assert response.json() == {
+    body = response.json()
+    assert body == {
         "approval_id": "approval:concept-1",
         "concept_id": "concept-1",
         "status": "approval_requested",
         "telegram_message_id": 42,
+        "review_packet": body["review_packet"],
     }
+    assert body["review_packet"]["preview_url"] == "https://r2.example/preview.png"
+    assert body["review_packet"]["marketplace_target"] == "etsy"
+    assert body["review_packet"]["price_display"] == "$19.99"
+    assert body["review_packet"]["runtime_mode"] == "local"
+    assert body["review_packet"]["publish_effect"] == "mock_published"
+    assert body["review_packet"]["external_mutation"] is False
+    assert body["review_packet"]["recommended_action"] == "needs_edits"
     assert fake_telegram.prompts == [
         {
             "chat_id": 12345,
             "concept_id": "concept-1",
             "design_preview_url": "https://r2.example/preview.png",
+            "review_packet": body["review_packet"],
         }
     ]
 
@@ -370,7 +388,57 @@ async def test_callback_resumes_workflow_after_decision(mocker, fake_db):
 
 
 @pytest.mark.asyncio
-async def test_callback_queue_keeps_approval_pending(fake_db):
+async def test_callback_needs_edits_marks_listing_without_deciding(fake_db):
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "listing_id": "listing-1",
+                    "design_version_id": "design-v1",
+                    "thread_id": "thread-1",
+                    "decision": None,
+                }
+            ]
+        ),
+        FakeMappingsResult(
+            [
+                {
+                    "listing_id": "listing-1",
+                    "concept_id": "concept-1",
+                    "state": "approval_requested",
+                    "metadata": {"seo_data": {"title": "Old Title"}},
+                }
+            ]
+        ),
+        FakeExecuteResult(rowcount=1),
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/callback",
+            headers={"X-Token": "test-token"},
+            json={
+                "callback_query_id": "cb-1",
+                "data": "needs_edits:concept-1",
+                "decided_by": "daisy",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["current_state"] == "needs_edits"
+    assert "UPDATE listings" in fake_db.sql_for(2)
+    assert fake_db.params_for(2)["state"] == "needs_edits"
+    assert fake_db.params_for(2)["listing_id_1"] == "listing-1"
+    assert fake_db.params_for(2)["metadata"]["needs_edits"]["requested_by"] == "daisy"
+    assert fake_db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_callback_queue_legacy_button_is_non_mutating(fake_db):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -387,6 +455,197 @@ async def test_callback_queue_keeps_approval_pending(fake_db):
     assert response.status_code == 200
     assert response.json()["current_state"] == "approval_requested"
     assert fake_db.statements == []
+    assert fake_db.commits == 0
+
+
+@pytest.mark.asyncio
+async def test_callback_needs_edits_rejects_already_decided_approval(fake_db):
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "listing_id": "listing-1",
+                    "design_version_id": "design-v1",
+                    "thread_id": "thread-1",
+                    "decision": "approve",
+                }
+            ]
+        )
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/callback",
+            headers={"X-Token": "test-token"},
+            json={
+                "callback_query_id": "cb-1",
+                "data": "needs_edits:concept-1",
+                "decided_by": "daisy",
+            },
+        )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "approval already decided"}
+    assert len(fake_db.statements) == 1
+    assert fake_db.commits == 0
+
+
+@pytest.mark.asyncio
+async def test_callback_needs_edits_requires_approval_listing_id(fake_db):
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "listing_id": None,
+                    "design_version_id": "design-v1",
+                    "thread_id": "thread-1",
+                    "decision": None,
+                }
+            ]
+        )
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/callback",
+            headers={"X-Token": "test-token"},
+            json={
+                "callback_query_id": "cb-1",
+                "data": "needs_edits:concept-1",
+                "decided_by": "daisy",
+            },
+        )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "listing context unavailable"}
+    assert len(fake_db.statements) == 1
+    assert fake_db.commits == 0
+
+
+@pytest.mark.asyncio
+async def test_callback_approve_rejects_packet_marked_needs_edits(fake_db):
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "listing_id": "listing-1",
+                    "design_version_id": "design-v1",
+                    "thread_id": "thread-1",
+                    "decision": None,
+                }
+            ]
+        ),
+        FakeMappingsResult(
+            [
+                {
+                    "listing_id": "listing-1",
+                    "concept_id": "concept-1",
+                    "state": "needs_edits",
+                    "metadata": {},
+                }
+            ]
+        ),
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/callback",
+            headers={"X-Token": "test-token"},
+            json={
+                "callback_query_id": "cb-1",
+                "data": "approve:concept-1",
+                "decided_by": "daisy",
+            },
+        )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "approval packet needs edits"}
+    assert len(fake_db.statements) == 2
+    assert fake_db.commits == 0
+
+
+@pytest.mark.asyncio
+async def test_callback_approve_fails_closed_when_listing_context_missing(fake_db):
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "listing_id": "listing-1",
+                    "design_version_id": "design-v1",
+                    "thread_id": "thread-1",
+                    "decision": None,
+                }
+            ]
+        ),
+        FakeMappingsResult([]),
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/callback",
+            headers={"X-Token": "test-token"},
+            json={
+                "callback_query_id": "cb-1",
+                "data": "approve:concept-1",
+                "decided_by": "daisy",
+            },
+        )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "listing context unavailable"}
+    assert len(fake_db.statements) == 2
+    assert fake_db.commits == 0
+
+
+@pytest.mark.asyncio
+async def test_callback_approve_requires_approval_listing_id(fake_db):
+    fake_db.execute_results = [
+        FakeMappingsResult(
+            [
+                {
+                    "approval_id": "approval:concept-1",
+                    "concept_id": "concept-1",
+                    "listing_id": None,
+                    "design_version_id": "design-v1",
+                    "thread_id": "thread-1",
+                    "decision": None,
+                }
+            ]
+        )
+    ]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/approvals/callback",
+            headers={"X-Token": "test-token"},
+            json={
+                "callback_query_id": "cb-1",
+                "data": "approve:concept-1",
+                "decided_by": "daisy",
+            },
+        )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "listing context unavailable"}
+    assert len(fake_db.statements) == 1
     assert fake_db.commits == 0
 
 
@@ -553,20 +812,21 @@ async def test_get_approval_returns_owner_review_packet(fake_db):
 
     assert response.status_code == 200
     packet = response.json()["review_packet"]
-    assert packet == {
-        "concept_id": "concept-1",
-        "workflow_state": "approval_requested",
-        "preview_url": "https://r2.example/preview.png",
-        "listing_title": "Billable Hours Mug",
-        "tags": ["lawyer", "coffee"],
-        "product_type": "mug",
-        "template_id": "design-v1",
-        "policy_decision": "pass",
-        "policy_rationale": "clean",
-        "audit_readiness": "approve_ready",
-        "risks": [],
-        "recommended_action": "approve",
-    }
+    assert packet["concept_id"] == "concept-1"
+    assert packet["workflow_state"] == "approval_requested"
+    assert packet["preview_url"] == "https://r2.example/preview.png"
+    assert packet["listing_title"] == "Billable Hours Mug"
+    assert packet["seo_title"] == "Billable Hours Mug"
+    assert packet["tags"] == ["lawyer", "coffee"]
+    assert packet["product_type"] == "mug"
+    assert packet["template_id"] == "design-v1"
+    assert packet["policy_decision"] == "pass"
+    assert packet["policy_rationale"] == "clean"
+    assert packet["audit_readiness"] == "approve_ready"
+    assert packet["evidence_readiness"] == "pending"
+    assert packet["risks"] == []
+    assert packet["recommended_action"] == "approve"
+    assert packet["recommended_action_label"] == "Approve"
 
 
 @pytest.mark.asyncio
@@ -604,7 +864,8 @@ async def test_list_approvals_includes_review_packet_summary(fake_db):
 
     assert response.status_code == 200
     packet = response.json()["pending_approvals"][0]["review_packet"]
-    assert packet["recommended_action"] == "review"
+    assert packet["recommended_action"] == "needs_edits"
+    assert packet["recommended_action_label"] == "Needs edits"
     assert packet["risks"] == [
         "missing_preview",
         "missing_title",
@@ -785,6 +1046,10 @@ async def test_submit_owner_edit_draft_applies_revision_and_refreshes_packet(fak
                             "tags": ["lawyer", "gift"],
                         },
                         "rendered_asset_url": "https://r2.example/preview.png",
+                        "needs_edits": {
+                            "requested_by": "daisy",
+                            "requested_at": "2026-05-08T12:00:00+00:00",
+                        },
                     },
                     "diff": {
                         "seo_data.title": {
@@ -811,7 +1076,9 @@ async def test_submit_owner_edit_draft_applies_revision_and_refreshes_packet(fak
     assert body["status"] == "submitted"
     assert body["review_packet"]["listing_title"] == "New Title"
     assert body["review_packet"]["recommended_action"] == "approve"
+    assert body["review_packet"]["needs_edits"] == {}
     assert "UPDATE listings" in fake_db.sql_for(3)
+    assert "needs_edits" not in fake_db.params_for(3)["metadata"]
     assert "UPDATE approvals" in fake_db.sql_for(4)
     assert "UPDATE owner_edit_drafts" in fake_db.sql_for(5)
     assert "UPDATE owner_edit_drafts" in fake_db.sql_for(6)

@@ -16,10 +16,11 @@ from pod.workflows.state import ListingStateValue
 
 LATEST_LISTING_STATE_MIGRATION_PATH = (
     Path(__file__).parents[2]
-    / "migrations/versions/0007_expand_listing_state_constraint.py"
+    / "migrations/versions/0008_add_needs_edits_listing_state.py"
 )
 PREVIOUS_LISTING_STATE_MIGRATION_PATH = (
-    Path(__file__).parents[2] / "migrations/versions/0006_add_ops_schema_constraints.py"
+    Path(__file__).parents[2]
+    / "migrations/versions/0007_expand_listing_state_constraint.py"
 )
 
 
@@ -51,11 +52,11 @@ def test_listing_state_allowlists_do_not_drift():
     workflow_states = set(get_args(ListingStateValue))
     latest_migration = _load_migration(
         LATEST_LISTING_STATE_MIGRATION_PATH,
-        "migration_0007_expand_listing_state_constraint",
+        "migration_0008_add_needs_edits_listing_state",
     )
     previous_migration = _load_migration(
         PREVIOUS_LISTING_STATE_MIGRATION_PATH,
-        "migration_0006_add_ops_schema_constraints",
+        "migration_0007_expand_listing_state_constraint",
     )
     migration_states = set(latest_migration.LISTING_STATES)
     runtime_states = set(LISTING_STATES)

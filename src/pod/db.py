@@ -31,6 +31,7 @@ LISTING_STATES = (
     "policy_checked",
     "audit_complete",
     "approval_requested",
+    "needs_edits",
     "approved",
     "published",
     "mock_published",

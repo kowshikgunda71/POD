@@ -57,6 +57,8 @@ PERSISTED_METADATA_KEYS = [
     "error",
     "hermes_runs",
     "owner_edit",
+    "needs_edits",
+    "approval_publish_context",
 ]
 
 ApprovalDecision = Literal["approve", "reject", "block"]
@@ -227,6 +229,30 @@ def _listing_metadata(state: ListingState) -> dict:
     return {key: state[key] for key in PERSISTED_METADATA_KEYS if key in state}
 
 
+def _approval_publish_context(state: ListingState, settings) -> dict[str, Any]:
+    seo = state.get("seo_data") or {}
+    marketplace = getattr(settings, "store_marketplace", "etsy")
+    runtime_mode = _runtime_mode(settings)
+    price = float(seo.get("price", 19.99))
+    if runtime_mode == "production":
+        if marketplace == "etsy":
+            publish_effect = f"etsy_{getattr(settings, 'etsy_listing_state', 'draft')}"
+        else:
+            publish_effect = f"{marketplace}_live_publish"
+    else:
+        publish_effect = _mock_publish_state(settings)
+    return {
+        "runtime_mode": runtime_mode,
+        "marketplace": marketplace,
+        "price": price,
+        "publish_effect": publish_effect,
+        "external_mutation": runtime_mode == "production",
+        "etsy_listing_state": getattr(settings, "etsy_listing_state", "draft")
+        if marketplace == "etsy"
+        else None,
+    }
+
+
 async def _state_with_latest_listing_metadata(
     state: ListingState, session
 ) -> ListingState:
@@ -358,6 +384,7 @@ def _assert_publish_invariants(
     state: ListingState,
     approval_context: dict,
     approval_chain: list[ApprovalRecord],
+    settings,
 ) -> None:
     approval_id = approval_context.get("approval_id")
     if approval_context.get("decision") != "approve":
@@ -379,6 +406,30 @@ def _assert_publish_invariants(
 
     if approval_context.get("design_version_id") != _current_design_version(state):
         raise PublishInvariantError("approval design version is stale")
+
+    if state.get("current_state") == "needs_edits" or state.get("needs_edits"):
+        raise PublishInvariantError("approval packet needs edits")
+
+    approved_publish_context = state.get("approval_publish_context")
+    if not isinstance(approved_publish_context, dict):
+        raise PublishInvariantError("approval publish context is missing")
+    current_publish_context = _approval_publish_context(state, settings)
+    for key in ("runtime_mode", "marketplace", "publish_effect", "external_mutation"):
+        if approved_publish_context.get(key) != current_publish_context.get(key):
+            raise PublishInvariantError("approval publish context changed")
+    approved_price_raw = approved_publish_context.get("price")
+    current_price_raw = current_publish_context.get("price")
+    if approved_price_raw is None or current_price_raw is None:
+        raise PublishInvariantError("approval publish context price is invalid")
+    try:
+        approved_price = float(approved_price_raw)
+        current_price = float(current_price_raw)
+    except (TypeError, ValueError) as exc:
+        raise PublishInvariantError(
+            "approval publish context price is invalid"
+        ) from exc
+    if approved_price != current_price:
+        raise PublishInvariantError("approval publish context changed")
 
     if (state.get("policy_decision") or {}).get("decision") != "pass":
         raise PublishInvariantError("policy gate is not pass")
@@ -930,6 +981,13 @@ async def approval_node(state: ListingState) -> ListingState:
 
     try:
         settings = Settings()  # pyright: ignore[reportCallIssue]
+        state = cast(
+            ListingState,
+            {
+                **state,
+                "approval_publish_context": _approval_publish_context(state, settings),
+            },
+        )
         if not settings.telegram_chat_id or not settings.approval_api_url:
             raise RuntimeError("approval delivery not configured")
 
@@ -1002,7 +1060,7 @@ async def publish_node(state: ListingState) -> ListingState:
     )
 
     try:
-        _assert_publish_invariants(state, approval_context, approval_chain)
+        _assert_publish_invariants(state, approval_context, approval_chain, settings)
         publish_result = await _publish_to_marketplace(state, settings)
         marketplace_listing_id = publish_result.listing_id
         publish_idempotency_key = publish_result.idempotency_key
