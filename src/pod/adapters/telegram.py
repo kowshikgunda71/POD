@@ -90,6 +90,9 @@ class TelegramClient:
                         {"text": "Reject", "callback_data": f"reject:{concept_id}"},
                         {"text": "Block", "callback_data": f"block:{concept_id}"},
                     ],
+                    [
+                        {"text": "Snooze", "callback_data": f"snooze:{concept_id}"},
+                    ],
                 ]
             },
         }

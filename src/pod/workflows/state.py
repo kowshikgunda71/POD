@@ -11,6 +11,7 @@ ListingStateValue = Literal[
     "audit_complete",
     "approval_requested",
     "needs_edits",
+    "snoozed",
     "approved",
     "published",
     "mock_published",

@@ -49,6 +49,8 @@ class ApprovalCallbackRequest(BaseModel):
     callback_query_id: str = Field(min_length=1)
     data: str = Field(min_length=1)
     decided_by: str = Field(min_length=1)
+    reason: str | None = None
+    snooze_until: str | None = None
 
 
 def get_settings() -> Settings:
@@ -112,6 +114,7 @@ def _state_for_decision(decision: str) -> str:
         "block": "blocked",
         "queue": "approval_requested",
         "needs_edits": "needs_edits",
+        "snooze": "snoozed",
     }[decision]
 
 
@@ -725,6 +728,54 @@ async def _mark_resume_outbox_failed(
     )
 
 
+async def _record_snooze(
+    *,
+    concept_id: str,
+    snoozed_by: str,
+    reason: str,
+    snooze_until: str | None,
+    db_session: Any,
+) -> None:
+    listing_row = (
+        (
+            await db_session.execute(
+                select(listings).where(listings.c.concept_id == concept_id)
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if listing_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="listing not found"
+        )
+    listing = dict(listing_row)
+    if listing.get("state") not in ("approval_requested", "needs_edits", "snoozed"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="listing is not in a snoozable state",
+        )
+    metadata = dict(_metadata_from_listing(listing))
+    metadata["snoozed"] = {
+        "snoozed_by": snoozed_by,
+        "snoozed_at": datetime.now(timezone.utc).isoformat(),
+        "reason": reason,
+        "snooze_until": snooze_until,
+    }
+    result = await db_session.execute(
+        listings.update()
+        .where(listings.c.concept_id == concept_id)
+        .where(listings.c.listing_id == listing["listing_id"])
+        .values(state="snoozed", metadata=metadata)
+    )
+    if getattr(result, "rowcount", None) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="listing state changed concurrently",
+        )
+    await db_session.commit()
+
+
 async def _record_approval_decision(
     *,
     concept_id: str,
@@ -732,11 +783,22 @@ async def _record_approval_decision(
     decided_by: str,
     settings: Settings,
     db_session: Any | None,
+    reason: str | None = None,
+    snooze_until: str | None = None,
 ) -> str:
     current_state = _state_for_decision(decision)
     if decision == "queue":
         return current_state
     if db_session is None:
+        return current_state
+    if decision == "snooze":
+        await _record_snooze(
+            concept_id=concept_id,
+            snoozed_by=decided_by,
+            reason=reason or "",
+            snooze_until=snooze_until,
+            db_session=db_session,
+        )
         return current_state
     if decision == "needs_edits":
         try:
@@ -875,6 +937,26 @@ async def _record_approval_decision(
                     decision=decision,
                 )
             )
+        if reason and listing_id:
+            try:
+                listing = await _listing_for_approval_context(
+                    concept_id, listing_id, db_session
+                )
+                if listing:
+                    metadata = dict(_metadata_from_listing(listing))
+                    metadata["decision_reason"] = {
+                        "decision": decision,
+                        "reason": reason,
+                        "decided_by": decided_by,
+                        "decided_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    await db_session.execute(
+                        listings.update()
+                        .where(listings.c.listing_id == listing_id)
+                        .values(metadata=metadata)
+                    )
+            except Exception:
+                pass  # reason capture is best-effort, don't fail the decision
         await db_session.commit()
     except HTTPException:
         raise
@@ -1016,7 +1098,7 @@ async def handle_callback(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 "callback data must be one of "
-                "approve|reject|block|needs_edits|queue:<concept_id>"
+                "approve|reject|block|needs_edits|snooze|queue:<concept_id>"
             ),
         ) from exc
 
@@ -1026,6 +1108,8 @@ async def handle_callback(
         decided_by=request.decided_by,
         settings=settings,
         db_session=db_session,
+        reason=request.reason,
+        snooze_until=request.snooze_until,
     )
 
     return {
@@ -1045,6 +1129,13 @@ async def handle_callback(
 class OperatorDecideRequest(BaseModel):
     decision: str = Field(pattern="^(approve|reject|block)$")
     decided_by: str = Field(min_length=1)
+    reason: str | None = None
+
+
+class SnoozeRequest(BaseModel):
+    snoozed_by: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    snooze_until: str | None = None
 
 
 class OwnerEditDraftRequest(BaseModel):
@@ -1332,6 +1423,7 @@ async def operator_decide(
         decided_by=request.decided_by,
         settings=settings,
         db_session=db_session,
+        reason=request.reason,
     )
     log.info(
         "operator.decide",
@@ -1345,3 +1437,40 @@ async def operator_decide(
         "decided_by": request.decided_by,
         "current_state": current_state,
     }
+
+
+@app.post(
+    "/operator/approvals/{concept_id}/snooze",
+    dependencies=[Depends(_require_internal_token)],
+)
+async def snooze_approval(
+    concept_id: str,
+    request: SnoozeRequest,
+    db_session: Any | None = Depends(get_db_session),
+) -> dict:
+    """Snooze a pending approval — defer review with a reason and optional reminder."""
+    if db_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="db unavailable"
+        )
+    await _record_snooze(
+        concept_id=concept_id,
+        snoozed_by=request.snoozed_by,
+        reason=request.reason,
+        snooze_until=request.snooze_until,
+        db_session=db_session,
+    )
+    log.info("operator.snooze", concept_id=concept_id, snoozed_by=request.snoozed_by)
+    return {
+        "concept_id": concept_id,
+        "current_state": "snoozed",
+        "snoozed_by": request.snoozed_by,
+        "reason": request.reason,
+        "snooze_until": request.snooze_until,
+    }
+
+
+# Mount cockpit router (read-only operator views) with internal token guard.
+from pod.operator.cockpit import router as _cockpit_router  # noqa: E402  # pyright: ignore[reportMissingImports]
+
+app.include_router(_cockpit_router, dependencies=[Depends(_require_internal_token)])

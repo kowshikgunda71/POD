@@ -11,6 +11,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     JSON,
+    Text,
     func,
 )
 from sqlalchemy.ext.asyncio import (
@@ -18,6 +19,14 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+
+try:
+    from pgvector.sqlalchemy import Vector as _Vector  # pyright: ignore[reportMissingImports]
+
+    EMBEDDING_DIM = 1536
+    _embedding_col = lambda: Column("embedding", _Vector(EMBEDDING_DIM), nullable=True)  # noqa: E731
+except ImportError:
+    _embedding_col = lambda: Column("embedding", JSON, nullable=True)  # noqa: E731
 
 metadata = MetaData()
 
@@ -32,6 +41,7 @@ LISTING_STATES = (
     "audit_complete",
     "approval_requested",
     "needs_edits",
+    "snoozed",
     "approved",
     "published",
     "mock_published",
@@ -41,6 +51,9 @@ LISTING_STATES = (
     "blocked",
     "dead_letter",
 )
+
+CONCEPT_STATUSES = ("pending", "scored", "approved_for_listing", "rejected", "listed")
+CONCEPT_SOURCES = ("daisy", "hermes", "manual", "batch")
 
 APPROVAL_DECISIONS = ("approve", "reject", "block")
 OWNER_EDIT_STATUSES = ("draft", "submitted", "superseded")
@@ -180,6 +193,82 @@ owner_edit_drafts = Table(
         f"status IN ({_quoted(OWNER_EDIT_STATUSES)})",
         name="ck_owner_edit_drafts_status_valid",
     ),
+)
+
+
+concept_candidates = Table(
+    "concept_candidates",
+    metadata,
+    Column("candidate_id", String, primary_key=True),
+    Column("store_id", String, nullable=False, index=True),
+    Column("concept_text", Text, nullable=False),
+    Column("tags", JSON, default=list),
+    Column("source", String, nullable=False, default="manual"),
+    Column("status", String, nullable=False, default="pending"),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+    Column("scored_at", DateTime(timezone=True)),
+    Column("metadata", JSON, default=dict),
+    _embedding_col(),
+    CheckConstraint(
+        f"source IN ({_quoted(CONCEPT_SOURCES)})",
+        name="ck_concept_candidates_source_valid",
+    ),
+    CheckConstraint(
+        f"status IN ({_quoted(CONCEPT_STATUSES)})",
+        name="ck_concept_candidates_status_valid",
+    ),
+)
+
+concept_scores = Table(
+    "concept_scores",
+    metadata,
+    Column("score_id", String, primary_key=True),
+    Column(
+        "candidate_id",
+        String,
+        ForeignKey("concept_candidates.candidate_id"),
+        nullable=False,
+        index=True,
+    ),
+    Column("scored_by", String, nullable=False),
+    Column("score", Float, nullable=False),
+    Column("confidence", Float, nullable=False),
+    Column("rationale", Text, nullable=False),
+    Column("tags_suggested", JSON, default=list),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+)
+
+product_profiles = Table(
+    "product_profiles",
+    metadata,
+    Column("profile_id", String, primary_key=True),
+    Column("concept_id", String, nullable=False, index=True),
+    Column("store_id", String, nullable=False),
+    Column("title", String),
+    Column("description", Text),
+    Column("tags", JSON, default=list),
+    Column("product_type", String),
+    Column("price_usd", Float),
+    Column("cost_usd", Float),
+    Column("marketplace_fees_pct", Float, default=0.065),
+    Column("fulfillment_cost_usd", Float, default=0.0),
+    Column("shipping_cost_usd", Float, default=0.0),
+    Column("margin_usd", Float),
+    Column("margin_pct", Float),
+    Column("min_margin_pass", Boolean),
+    Column("sku", String),
+    Column("marketplace", String),
+    Column("taxonomy_id", Integer),
+    Column("shipping_profile_id", Integer),
+    Column("blueprint_id", Integer),
+    Column("print_provider_id", Integer),
+    Column("variant_ids", JSON, default=list),
+    Column("print_area_placeholder", String),
+    Column("asset_url", String),
+    Column("mockup_urls", JSON, default=list),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), onupdate=func.now()),
+    Column("metadata", JSON, default=dict),
 )
 
 
